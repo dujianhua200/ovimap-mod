@@ -61,7 +61,7 @@ class DxfLayers {
   static const int cJianZhu = 0xB0B0B0; // 浅灰（建筑轮廓）
   static const int cDianLi = 0x2A62E8; // 蓝偏紫（电力线：醒目、不与杆路混淆）
   static const int cShuiXi = 0xC4823B; // 土黄蓝（水系沟渠）
-  static const int cJianZhuFill = 0xEFEFEF; // 更浅灰（建筑填充）
+  static const int cJianZhuFill = 0xFFFFFF; // 纯白（建筑填充，v3.42 用户要求）
   static const int cDiMing = 0x2E7D32; // 绿（地名）
 
   /// 图层规范表（顺序即写出顺序）。
@@ -136,9 +136,11 @@ class DxfLayers {
     // 路名注记：纯白（原为深灰，与白色道路不协调）
     DxfLayerSpec(name: 'DaoLu', aci: 7, trueColor: 0xFFFFFF, lineWeight: 18),
     DxfLayerSpec(name: 'JianZhu', aci: 8, trueColor: cJianZhu, lineWeight: 13),
+    // v3.42：建筑填充改纯白。ACI 252 是中灰，出图后建筑是灰块；
+    // 改 ACI 7（黑白翻转）+ trueColor 0xFFFFFF 才是"纯白"。
     DxfLayerSpec(
         name: 'JianZhuFill',
-        aci: 252,
+        aci: 7,
         trueColor: cJianZhuFill,
         lineWeight: -3),
     DxfLayerSpec(name: 'DiMing', aci: 3, trueColor: cDiMing, lineWeight: 18),

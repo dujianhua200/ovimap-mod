@@ -1598,6 +1598,25 @@ class DxfExporter {
         final r = band.halfW * 0.95;
         if (r <= 1e-9) continue;
         final q0 = band.pts[c[1]], q1 = band.pts[c[1] + 1];
+        // v3.42：**近乎同向的道路不当路口剪**。
+        //
+        // 用户反馈"有些道路之间还有点缝隙"。实测新导出的 1111899889.dxf：
+        // 54 个 >0.3mm 的边线缝隙里 50 个是 `cos=1.000` 的**沿路缺口**，
+        // 量级 p99=1.521mm ≈ 2×0.76（primary 半宽）。
+        //
+        // 机制：一条路被拆成两个要素（属性不同，chain_roads 不合并）时，
+        // A 的边线在接头处被 B 的路面胶囊剪掉 0.95·halfW，B 的边线也被 A 剪掉
+        // 0.95·halfW，沿路留下约 1.9·halfW 的空档。同向不剪，空档就不存在。
+        // 真正的十字/丁字路口两条路近乎垂直（cos 远小于 0.9），照旧裁剪。
+        final ex = q1[0] - q0[0], ey = q1[1] - q0[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        if (el > 1e-12) {
+          final ddx = b[0] - a[0], ddy = b[1] - a[1];
+          final dl = math.sqrt(ddx * ddx + ddy * ddy);
+          if (dl > 1e-12 && ((ddx * ex + ddy * ey) / (dl * el)).abs() > 0.9) {
+            continue;
+          }
+        }
         // 逐段包围盒再排除一次（nearBox 只按边线段整体包围盒筛过）
         if (math.min(q0[0], q1[0]) - r > math.max(a[0], b[0])) continue;
         if (math.max(q0[0], q1[0]) + r < math.min(a[0], b[0])) continue;
@@ -3714,7 +3733,9 @@ class DxfExporter {
     ];
     if (paths.isEmpty) return;
     c.ent('HATCH', layer, 'AcDbHatch');
-    c.sb.write('62\n252\n2\nSOLID\n'
+    // v3.42：建筑填充改**纯白**（用户要求）。ACI 7 = 黑白翻转色，
+    // 再叠 420 真彩 0xFFFFFF 锁定为白，避免某些查看器把 7 画成黑。
+    c.sb.write('62\n7\n420\n16777215\n2\nSOLID\n'
         '70\n1\n71\n0\n91\n${paths.length}\n');
     for (final path in paths) {
       // 92=7（External|Polyline|Derived），72=无凸度，73=闭合，93=顶点数
