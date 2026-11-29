@@ -58,7 +58,9 @@ class DxfLayers {
   static const int cDaoLuBian = 0xC8C8C8; // 浅灰（道路双线描边）
   static const int cDaoLuZhong = 0x7F8C8D; // 灰（道路中心线，实体色另覆盖）
   static const int cDaoLu = 0x595959; // 深灰（道路名注记）
-  static const int cJianZhu = 0xB0B0B0; // 浅灰（建筑轮廓）
+  // v3.43：用户要求建筑矢量用**纯白**（原来是浅灰 0xB0B0B0）。
+  // 纯白 = 真彩 0xFFFFFF；R12 无真彩时退到 ACI 7（黑白翻转色）。
+  static const int cJianZhu = 0xFFFFFF; // 纯白（建筑轮廓）
   static const int cDianLi = 0x2A62E8; // 蓝偏紫（电力线：醒目、不与杆路混淆）
   static const int cShuiXi = 0xC4823B; // 土黄蓝（水系沟渠）
   static const int cJianZhuFill = 0xFFFFFF; // 纯白（建筑填充，v3.42 用户要求）
@@ -135,7 +137,8 @@ class DxfLayers {
         lineWeight: 13),
     // 路名注记：纯白（原为深灰，与白色道路不协调）
     DxfLayerSpec(name: 'DaoLu', aci: 7, trueColor: 0xFFFFFF, lineWeight: 18),
-    DxfLayerSpec(name: 'JianZhu', aci: 8, trueColor: cJianZhu, lineWeight: 13),
+    // v3.43：aci 8（浅灰）→ 7（黑白翻转）配合真彩 0xFFFFFF 才是纯白
+    DxfLayerSpec(name: 'JianZhu', aci: 7, trueColor: cJianZhu, lineWeight: 13),
     // v3.42：建筑填充改纯白。ACI 252 是中灰，出图后建筑是灰块；
     // 改 ACI 7（黑白翻转）+ trueColor 0xFFFFFF 才是"纯白"。
     DxfLayerSpec(

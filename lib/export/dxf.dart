@@ -125,7 +125,12 @@ class _RoadTrim {
   /// 保证不会漏掉"看起来离得远、其实半宽很大"的路面。
   final double maxHalf;
 
-  const _RoadTrim(this.bands, this.grid, this.maxHalf);
+  /// v3.43：被判为「中心线重复」而丢弃的道路下标（原始 bm.roads 下标）。
+  /// 绘制循环据此跳过，避免同一条路画两遍。
+  final Set<int> dropped;
+
+  const _RoadTrim(this.bands, this.grid, this.maxHalf,
+      {this.dropped = const <int>{}});
 }
 
 
@@ -1610,11 +1615,30 @@ class DxfExporter {
         // 真正的十字/丁字路口两条路近乎垂直（cos 远小于 0.9），照旧裁剪。
         final ex = q1[0] - q0[0], ey = q1[1] - q0[1];
         final el = math.sqrt(ex * ex + ey * ey);
-        if (el > 1e-12) {
-          final ddx = b[0] - a[0], ddy = b[1] - a[1];
-          final dl = math.sqrt(ddx * ddx + ddy * ddy);
-          if (dl > 1e-12 && ((ddx * ex + ddy * ey) / (dl * el)).abs() > 0.9) {
-            continue;
+        final ddx = b[0] - a[0], ddy = b[1] - a[1];
+        final dl = math.sqrt(ddx * ddx + ddy * ddy);
+        if (el > 1e-12 && dl > 1e-12) {
+          final cosv = (ddx * ex + ddy * ey) / (dl * el);
+          if (cosv.abs() > 0.9) {
+            // v3.43：同向**且沿路几乎不重叠**才跳过（接缝），大量重叠是并行重线。
+            //
+            // v3.42 只判同向，结果把"相邻的平行道路"也放过不剪了：用户新导出的
+            // 899889.dxf 里 DaoLuBian 从 94 条涨到 221 条，共线重叠检测出 11 对
+            // 线段互相贴合（间距 0.004~0.38mm、重叠总长 115mm）。那是主干道与
+            // 辅路、小区内部路彼此并行，本来就该各自把对方的路面剪掉。
+            //
+            // 而真正要放过的接缝是：两条共线道路在接头处相接，A 的边线只在
+            // B 的路面上擦过 `2·halfW` 那么长（p99=1.521mm ≈ 2×0.76），
+            // 沿路投影重叠占比很小。用重叠比例区分：>0.5 视为并行重线，照剪。
+            final ux = ex / el, uy = ey / el;
+            final ta = (a[0] - q0[0]) * ux + (a[1] - q0[1]) * uy;
+            final tb = (b[0] - q0[0]) * ux + (b[1] - q0[1]) * uy;
+            final lo = math.min(ta, tb), hi = math.max(ta, tb);
+            final ov = math.min(hi, el) - math.max(lo, 0.0);
+            final spanMin = math.min(dl, el);
+            if (ov <= spanMin * 0.5) {
+              continue;
+            }
           }
         }
         // 逐段包围盒再排除一次（nearBox 只按边线段整体包围盒筛过）
@@ -1674,7 +1698,153 @@ class DxfExporter {
   ///
   /// 每格的边长取 4 倍最大半宽（下限 8 图纸单位）：路面带很窄，格子太大就退化
   /// 成逐线段扫描，太小则同一线段被登记进很多格、内存和建索引时间都涨。
-  static _RoadTrim _buildRoadTrim(
+  /// **中心线重复检测（v3.43）**：源数据里同一条路被画成两条要素时（跨瓦片
+  /// 拷贝残留、属性微差导致 chain_roads 未合并），若两条中心线几乎重合，空心
+  /// 双线就会把它们画成"两条贴在一起的平行线"——用户看到的"多余的线"。
+  ///
+  /// 实测用户 899889.dxf：11 对边线间距只有 0.004~0.38mm、沿路重叠 7~46mm；
+  /// 对应到中心线就是两条几乎完全重合的折线。v3.41 靠"互相裁剪"把重复擦掉了，
+  /// v3.42 停止同向裁剪后重复整段露出来 —— 所以必须在建索引之前就剔掉。
+  ///
+  /// 判据：把道路按总长**从长到短**排序，逐条与"已保留"的比；
+  /// 若本条 ≥85% 的顶点落在某条**更长**道路的折线 [tol] 范围内，判为重复丢弃。
+  /// `tol` 取 0.6 图纸单位（=0.6mm 纸面）：实测重复对间距 ≤0.38mm，
+  /// 而真实的分离式车行道（上下行）在 1:3000 下间距 ≥2mm，不会被误并。
+  /// **中心线重复检测（v3.43）**：源数据里同一条路被画成两条要素时（跨瓦片
+  /// 拷贝残留、属性微差导致 chain_roads 未合并），若两条中心线几乎重合，空心
+  /// 双线就会把它们画成"两条贴在一起的平行线"——用户看到的"多余的线"。
+  ///
+  /// 实测用户 899889.dxf：11 对边线间距只有 0.004~0.38mm、沿路重叠 7~46mm；
+  /// 对应到中心线就是两条几乎完全重合的折线。v3.41 靠"互相裁剪"把重复擦掉了，
+  /// v3.42 停止同向裁剪后重复整段露出来 —— 所以必须在建索引之前就剔掉。
+  ///
+  /// **判据必须同时满足"近"和"同向"，缺一不可**：
+  ///   · 近：线段两端点到某条**更长**已保留道路的距离 < [tol]；
+  ///   · 同向：本线段方向与该最近线段方向 cos > 0.9。
+  /// 只判"近"会误删 T 型接头的连接短段（两端都落在主路上、但方向垂直），
+  /// 那是路网连通性的一部分，删掉反而制造断口。实测只判"近"时 224 条里
+  /// 误删 38 条（全是 2 点垂直短段）；加同向判据后只剩真正的共线重复。
+  ///
+  /// [tol] 取 0.6 图纸单位（=0.6mm 纸面）：实测重复对间距 ≤0.38mm，
+  /// 而真实的分离式车行道（上下行）在 1:3000 下间距 ≥2mm，不会被误并。
+  static Set<int> _dedupeRoads(List<_RoadBand> bands) {
+    if (bands.length < 2) return const <int>{};
+    const tol = 0.6;
+    final dropped = <int>{};
+
+    // 按总长降序（长路优先保留，短的重叠段才被剔除）
+    final order = List<int>.generate(bands.length, (i) => i);
+    final lens = <int, double>{};
+    for (var i = 0; i < bands.length; i++) {
+      var L = 0.0;
+      final p = bands[i].pts;
+      for (var k = 1; k < p.length; k++) {
+        final dx = p[k][0] - p[k - 1][0], dy = p[k][1] - p[k - 1][1];
+        L += math.sqrt(dx * dx + dy * dy);
+      }
+      lens[i] = L;
+    }
+    order.sort((a, b) => lens[b]!.compareTo(lens[a]!));
+
+    // 已保留道路的线段网格（cell = 2 图纸单位，约为容差的 3 倍）
+    const cell = 2.0;
+    final grid = <int, List<List<double>>>{};
+    int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
+    void addSegs(List<List<double>> pts) {
+      for (var k = 1; k < pts.length; k++) {
+        final a = pts[k - 1], b = pts[k];
+        final gx0 = (math.min(a[0], b[0]) / cell).floor();
+        final gx1 = (math.max(a[0], b[0]) / cell).floor();
+        final gy0 = (math.min(a[1], b[1]) / cell).floor();
+        final gy1 = (math.max(a[1], b[1]) / cell).floor();
+        for (var gx = gx0; gx <= gx1; gx++) {
+          for (var gy = gy0; gy <= gy1; gy++) {
+            (grid[gkey(gx, gy)] ??= <List<double>>[])
+                .add([a[0], a[1], b[0], b[1]]);
+          }
+        }
+      }
+    }
+
+    /// 返回点 [px],[py] 到"最近已保留线段"的距离；同时把该线段方向写进 [outDir]。
+    double nearestSeg(double px, double py, List<double> outDir) {
+      final gx = (px / cell).floor(), gy = (py / cell).floor();
+      var best = double.infinity;
+      for (var ox = -1; ox <= 1; ox++) {
+        for (var oy = -1; oy <= 1; oy++) {
+          final list = grid[gkey(gx + ox, gy + oy)];
+          if (list == null) continue;
+          for (final sg in list) {
+            final ax = sg[0], ay = sg[1], bx = sg[2], by = sg[3];
+            final dx = bx - ax, dy = by - ay;
+            final l2 = dx * dx + dy * dy;
+            double d;
+            if (l2 < 1e-18) {
+              d = math.sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay));
+            } else {
+              var t = ((px - ax) * dx + (py - ay) * dy) / l2;
+              if (t < 0) {
+                t = 0;
+              } else if (t > 1) {
+                t = 1;
+              }
+              final qx = ax + t * dx, qy = ay + t * dy;
+              d = math.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy));
+            }
+            if (d < best) {
+              best = d;
+              final l = math.sqrt(l2);
+              if (l > 1e-12) {
+                outDir[0] = dx / l;
+                outDir[1] = dy / l;
+              } else {
+                outDir[0] = 0;
+                outDir[1] = 0;
+              }
+            }
+          }
+        }
+      }
+      return best;
+    }
+
+    for (final bi in order) {
+      final pts = bands[bi].pts;
+      if (pts.length < 2) continue;
+      // 逐**线段**判定：两端都贴近某条已保留道路，且与最近线段同向
+      var dup = 0;
+      final dir = <double>[0, 0];
+      for (var k = 1; k < pts.length; k++) {
+        final a = pts[k - 1], b = pts[k];
+        final sdx = b[0] - a[0], sdy = b[1] - a[1];
+        final sl = math.sqrt(sdx * sdx + sdy * sdy);
+        if (sl < 1e-12) continue;
+        final da = nearestSeg(a[0], a[1], dir);
+        if (da > tol) continue;
+        final dirA = <double>[dir[0], dir[1]];
+        final db = nearestSeg(b[0], b[1], dir);
+        if (db > tol) continue;
+        // 同向性用两端各自最近线段的方向平均，避免端点附近方向抖动
+        var cosA = (sdx * dirA[0] + sdy * dirA[1]) / sl;
+        var cosB = (sdx * dir[0] + sdy * dir[1]) / sl;
+        if (cosA < 0 && cosB < 0) {
+          cosA = -cosA;
+          cosB = -cosB;
+        }
+        if (cosA < 0.9 || cosB < 0.9) continue;
+        dup++;
+      }
+      final segCount = pts.length - 1;
+      if (segCount >= 1 && dup >= (segCount * 0.85).ceil()) {
+        dropped.add(bands[bi].idx);
+        continue;
+      }
+      addSegs(pts);
+    }
+    return dropped;
+  }
+
+    static _RoadTrim _buildRoadTrim(
     List<RoadPoly> roads,
     double baseLon,
     double baseLat,
@@ -1700,16 +1870,23 @@ class DxfExporter {
       if (simp.length < 2) continue;
       bands.add(_RoadBand(i, simp, halfW));
     }
+    // **剔除中心线重复的道路（v3.43）**：不剔掉的话，空心双线会把同一条路
+    // 画成两条贴在一起的平行线（实测间距 0.004~0.38mm），即"多余的线"。
+    final dropped = _dedupeRoads(bands);
+    final kept = dropped.isEmpty
+        ? bands
+        : <_RoadBand>[for (final b in bands) if (!dropped.contains(b.idx)) b];
+
     var maxHalf = 0.0;
-    for (final b in bands) {
+    for (final b in kept) {
       if (b.halfW > maxHalf) maxHalf = b.halfW;
     }
     final cell = math.max(8.0, maxHalf * 4);
     final grid = _BandGrid(cell);
-    for (var bi = 0; bi < bands.length; bi++) {
-      grid.addBand(bi, bands[bi].pts, bands[bi].halfW);
+    for (var bi = 0; bi < kept.length; bi++) {
+      grid.addBand(bi, kept[bi].pts, kept[bi].halfW);
     }
-    return _RoadTrim(bands, grid, maxHalf);
+    return _RoadTrim(kept, grid, maxHalf, dropped: dropped);
   }
 
 
@@ -3411,7 +3588,10 @@ class DxfExporter {
     // 用户说的"交叉口衔接处多余的没有修剪掉"。
     if (layerRoads) {
       final trim = roadStyle == RoadStyle.hollow ? roadTrim : null;
+      // v3.43：中心线完全重合的重复道路不画第二遍（否则出现"多余的线"）
+      final dropped = roadTrim?.dropped ?? const <int>{};
       for (var ri = 0; ri < bm.roads.length; ri++) {
+        if (dropped.contains(ri)) continue;
         _appendRoadDualAndCenter(c, lc, bm.roads[ri], baseLon, baseLat, scaleX,
             scaleY, scale, version, acc, showMinorRoadNames, placer,
             roadStyle: roadStyle, roadWidthScale: roadWidthScale,
