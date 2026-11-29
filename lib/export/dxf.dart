@@ -1565,6 +1565,73 @@ class DxfExporter {
     return out;
   }
 
+
+
+  /// 折线总长度（图纸单位）。
+  static double _pathLen(List<List<double>> pts) {
+    var sum = 0.0;
+    for (var i = 1; i < pts.length; i++) {
+      final dx = pts[i][0] - pts[i - 1][0];
+      final dy = pts[i][1] - pts[i - 1][1];
+      sum += math.sqrt(dx * dx + dy * dy);
+    }
+    return sum;
+  }
+
+  /// 把首尾相接、方向连续的边线段合并回长段（v3.34.2）。
+  ///
+  /// 判定"同一段边线的延续"：上段末点与下段首点重合（1e-6）且夹角 < 30°。
+  /// 合并后长度仍 < [minLen] 的短段直接丢弃 —— 那是路口里被剪剩的渣。
+  static List<List<List<double>>> _mergeEdgeSegments(
+    List<List<List<double>>> segs, {
+    double minLen = 0.8,
+  }) {
+    if (segs.length <= 1) {
+      return segs.where((p) => _pathLen(p) >= minLen).toList();
+    }
+
+    /// 判断 b 能否接在 a 后面。
+    bool canFollow(List<List<double>> a, List<List<double>> b) {
+      final ea = a.last, sb = b.first;
+      if ((ea[0] - sb[0]).abs() > 1e-6 || (ea[1] - sb[1]).abs() > 1e-6) {
+        return false;
+      }
+      // 方向连续：取 a 的最后一段与 b 的第一段比较
+      if (a.length < 2 || b.length < 2) return true;
+      final ax = a.last[0] - a[a.length - 2][0];
+      final ay = a.last[1] - a[a.length - 2][1];
+      final bx = b[1][0] - b[0][0];
+      final by = b[1][1] - b[0][1];
+      final la = math.sqrt(ax * ax + ay * ay);
+      final lb = math.sqrt(bx * bx + by * by);
+      if (la < 1e-9 || lb < 1e-9) return true;
+      final cosv = (ax * bx + ay * by) / (la * lb);
+      return cosv > 0.866; // < 30°
+    }
+
+    final out = <List<List<double>>>[];
+    final rest = List<List<List<double>>>.from(segs);
+
+    while (rest.isNotEmpty) {
+      var cur = rest.removeAt(0);
+      var merged = true;
+      while (merged) {
+        merged = false;
+        for (var i = 0; i < rest.length; i++) {
+          if (canFollow(cur, rest[i])) {
+            final nxt = rest.removeAt(i);
+            // 拼上（跳过重复的首点）
+            cur = [...cur, ...nxt.skip(1)];
+            merged = true;
+            break;
+          }
+        }
+      }
+      if (_pathLen(cur) >= minLen) out.add(cur);
+    }
+    return out;
+  }
+
   /// 把一条边线按"落在其它道路路面内"的区间切开，返回若干段**未遮挡**折线。
   ///
   /// 这是"交叉口衔接处多余的没修剪掉"的修复：旧实现每条路各自画两条偏移线，
@@ -3823,10 +3890,15 @@ class DxfExporter {
       final left = _offsetPolylineMiter(simp, halfW);
       final right = _offsetPolylineMiter(simp, -halfW);
       if (trim != null && roadIdx >= 0) {
-        for (final seg in _clipRoadEdge(left, trim, roadIdx, halfW)) {
+        // **碎段合并**（v3.34.2）：路口修剪会把一条边线切成多段，
+        // 加上内置路网 13 万条的密度，图面上会冒出大量小短线。
+        // 这里把首尾相接、方向连续的段接回去，再接不上的丢掉。
+        for (final seg in _mergeEdgeSegments(
+            _clipRoadEdge(left, trim, roadIdx, halfW))) {
           _appendPolyline(c, 'DaoLuBian', seg, version: version);
         }
-        for (final seg in _clipRoadEdge(right, trim, roadIdx, halfW)) {
+        for (final seg in _mergeEdgeSegments(
+            _clipRoadEdge(right, trim, roadIdx, halfW))) {
           _appendPolyline(c, 'DaoLuBian', seg, version: version);
         }
       } else {
