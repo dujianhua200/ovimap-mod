@@ -203,25 +203,55 @@ class FrameTemplate {
     return (cols: cols, rows: rows);
   }
 
-  /// **替换图框里写死的工程名**（v3.20）。
+  /// **替换图框里写死的工程名**（v3.20 引入，v3.44 改为结构识别）。
   ///
-  /// 用户图框的"新县福星园三期"是硬编码在图块里的示例工程名。
-  /// 导出时应换成用户自己的工程名 —— 用户口径：
-  /// "新县福星园三期 这个用工程名称自动代替"。
+  /// ## 为什么不能只匹配固定字符串
+  /// 用户口径："内置的有个图框叫工程专用的图框，`新县浒湾乡柳店村、黄墩村、
+  /// 李寺村扩容工程` 这个变成工程名字，随着名字的变化而变化"。
   ///
-  /// 做法：找出文字里含 [placeholder] 的那条，把 content 换掉；
-  /// 找不到就**保留原样**（不猜、不乱改别的文字）。
-  FrameTemplate replaceProjectName(String newName, {String placeholder = '新县福星园三期'}) {
-    if (newName.trim().isEmpty) return this;
+  /// v3.20 只匹配 `新县福星园三期`（老图框 frame_a3.dxf 里的示例名），
+  /// 而「工程专用」图框（frame_gongcheng.dxf）里写死的是
+  /// `新县浒湾乡柳店村、黄墩村、李寺村扩容工程`，永远匹配不到 ——
+  /// 用户导出的图纸上永远是图框自带那个旧工程名。
+  ///
+  /// ## 做法：识别"这一格是工程名"而不是"这一串字是某个名字"
+  /// 判据（任一成立即视为工程名格）：
+  ///  1. 文字里含 [placeholder]（老图框的示例名，向后兼容）；
+  ///  2. 文字里含「工程」但**不含「公司/局/院」**（排除施工单位名，
+  ///     例如 `中国通信建设第一工程局有限公司` 不能被替换）；
+  ///  3. 位于图签图层（`2_RDCAD`）且字高在 2.0~2.6 之间 —— 工程专用
+  ///     图框里工程名那一行的字高是 2.3587，而公司名是 3.538、图号 2.9484、
+  ///     标题字 2.457，靠字高即可区分开。
+  ///
+  /// 命中后**整条文字替换**为新工程名（不是 replaceAll 拼接）。
+  FrameTemplate replaceProjectName(String newName,
+      {String placeholder = '新县福星园三期'}) {
+    final name = newName.trim();
+    if (name.isEmpty) return this;
     final out = <FrameShape>[];
     for (final s in shapes) {
-      if (s is FrameText && s.text.contains(placeholder)) {
-        out.add(FrameText(s.x, s.y, s.h, s.rot,
-            s.text.replaceAll(placeholder, newName.trim()), s.layer,
-            mtext: s.mtext, widthFactor: s.widthFactor));
-      } else {
-        out.add(s);
+      if (s is FrameText) {
+        final raw = s.text.trim();
+        // 图签图层：工程专用图框里工程名/公司名/图号都在 `2_RDCAD`，
+        // 而图面注记（工程量表标题、材料表、钉位…）在 `BZ1`/`$BORDER`。
+        // 判据必须带图层约束，否则「工程量表」这种含"工程"的注记
+        // 会被误当成工程名改写（实测 frame_gongcheng.dxf 里
+        // `工程量表` @ layer=BZ1, h=2.5, len=4 就是误伤样本）。
+        final inTitle = s.layer == '2_RDCAD' || s.layer.isEmpty;
+        final isProject = raw.contains(placeholder) ||
+            (inTitle &&
+                raw.contains('工程') &&
+                !raw.contains('公司') &&
+                !raw.contains('局') &&
+                !raw.contains('院')) ||
+            (s.layer == '2_RDCAD' && s.h >= 2.0 && s.h <= 2.6 && raw.length >= 5);
+        if (isProject) {
+          out.add(FrameText(s.x, s.y, s.h, s.rot, name, s.layer,
+              mtext: s.mtext, widthFactor: s.widthFactor));
+          continue;
+        }
       }
+      out.add(s);
     }
     return FrameTemplate(out, width, height, snapText: snapText);
   }

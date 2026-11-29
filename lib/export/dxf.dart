@@ -1958,6 +1958,44 @@ class DxfExporter {
     _appendRect(c, 'TuQian', x0, y0, x1, y1);
   }
 
+  /// **图框摆位口径**（v3.44 统一）：单张 / 多张的偏移与行列数。
+  ///
+  /// 单张把**线路中心**对齐到**内容区中心**（不是图框几何中心）。
+  /// 内容区 = 图框内缩 [FrameTemplate.contentInset]，下沿再扣掉
+  /// `height * 0.10` 的图签区（图签固定在右下角，y≈0.7~30.18）。
+  /// 旧实现按图框几何中心居中，内容区中心比它高 `0.05 * height`，
+  /// 于是整幅底图往下偏、直接压进图签 —— 用户说的
+  /// "右下角矢量轮廓和图框都重叠了"。
+  static ({double dx, double dy, int cols, int rows}) _framePlacement(
+      FrameTemplate frame, double routeMinX, double routeMinY,
+      double routeMaxX, double routeMaxY) {
+    final cw = frame.contentWidth;
+    final ch = frame.contentHeight;
+    final spanX = (routeMaxX - routeMinX).abs();
+    final spanY = (routeMaxY - routeMinY).abs();
+    final cols = math.max(1, (spanX / math.max(1e-6, cw)).ceil());
+    final rows = math.max(1, (spanY / math.max(1e-6, ch)).ceil());
+    if (cols == 1 && rows == 1) {
+      // 内容区中心（图签占下沿）
+      final ccx = frame.width / 2;
+      final ccy = (frame.contentInset + frame.height * 0.10 + frame.height -
+              frame.contentInset) /
+          2;
+      return (
+        dx: (routeMinX + routeMaxX) / 2 - ccx,
+        dy: (routeMinY + routeMaxY) / 2 - ccy,
+        cols: 1,
+        rows: 1,
+      );
+    }
+    return (
+      dx: routeMinX - frame.contentInset,
+      dy: routeMinY - frame.contentInset - frame.height * 0.10,
+      cols: cols,
+      rows: rows,
+    );
+  }
+
   /// 用**用户图框**包住内容：尺寸不变，装不下就分多张。
   ///
   /// 返回 true 表示已用用户图框（调用方不再画旧矩形框）。
@@ -2020,15 +2058,14 @@ class DxfExporter {
     double originDx = 0, originDy = 0;
 
     if (cols == 1 && rows == 1) {
-      // 单张：图框**按杆路居中**（不是按含底图的总包围盒）。
-      // 底图通常比线路大得多，按总包围盒居中会让线路偏到一边。
-      final cxRoute = (routeMinX + routeMaxX) / 2;
-      final cyRoute = (routeMinY + routeMaxY) / 2;
-      final dx = cxRoute - frame.width / 2;
-      final dy = cyRoute - frame.height / 2;
-      originDx = dx;
-      originDy = dy;
-      _emitFrameShapes(c, frame, dx, dy);
+      // 单张：图框**按杆路居中到内容区中心**（v3.44，不是图框几何中心）。
+      // 底图通常比线路大得多，按总包围盒居中会让线路偏到一边；
+      // 而按图框几何中心居中又会把内容往下压进右下图签。
+      final place =
+          _framePlacement(frame, routeMinX, routeMinY, routeMaxX, routeMaxY);
+      originDx = place.dx;
+      originDy = place.dy;
+      _emitFrameShapes(c, frame, place.dx, place.dy);
     } else {
       // 多张：以**线路**左下角为起点按网格平铺。
       //
@@ -2044,8 +2081,10 @@ class DxfExporter {
       const gap = 0.0;
       final stepX = frame.width + gap;
       final stepY = frame.height + gap;
-      final oX = routeMinX - frame.contentInset;
-      final oY = routeMinY - frame.contentInset;
+      final place =
+          _framePlacement(frame, routeMinX, routeMinY, routeMaxX, routeMaxY);
+      final oX = place.dx;
+      final oY = place.dy;
       originDx = oX;
       originDy = oY;
       for (var r = 0; r < rows; r++) {
@@ -2522,9 +2561,22 @@ class DxfExporter {
     final cLat = (minLat + maxLat) / 2;
     final cLon = (minLon + maxLon) / 2;
     final cosLat = math.cos(cLat * math.pi / 180).abs().clamp(0.05, 1.0);
-    // 多幅时按整组图幅的总覆盖算；另加 5% 余量，避免图框边缘缺数据。
-    final halfWM = cols * frameWM * 0.55;
-    final halfHM = rows * frameHM * 0.55;
+    // **按"内容区"算覆盖，不按"整幅图框 × 1.1"**（v3.44）。
+    //
+    // 旧口径 `half = cols * frameWM * 0.55` 有 3 处放大叠加：
+    //   ① 用整幅图框宽 392，而可用内容区只有 368.48；
+    //   ② 用 0.55 而不是 0.5（多放 10%）；
+    //   ③ 纵向没有扣掉图签区（图签固定占下沿 0.10 × 高度）。
+    // 结果抓回来的底图在横向超出图框、纵向压进右下角图签 ——
+    // 用户原话："右下角矢量轮廓和图框都重叠了"。
+    //
+    // 新口径：覆盖范围 = 图框实际可用内容区（多幅时按 cols/rows 拼起来的
+    // 总内容区），再各留 2% 安全余量让边缘不缺数据。
+    const margin = 1.02;
+    final halfWU = ((cols - 1) * frameW + contentW) / 2 * margin;
+    final halfHU = ((rows - 1) * frameH + contentH) / 2 * margin;
+    final halfWM = halfWU * unitsPerMeter;
+    final halfHM = halfHU * unitsPerMeter;
     final padLat = halfHM / 110540.0;
     final padLon = halfWM / (111320.0 * cosLat);
     return [cLat - padLat, cLon - padLon, cLat + padLat, cLon + padLon];
