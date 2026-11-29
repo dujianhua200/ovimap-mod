@@ -2541,8 +2541,8 @@ class DxfExporter {
     // 图框默认按 A3 横向（420×297）兜底，与 UI 默认一致。
     final frameW = frame?.width ?? 420.0;
     final frameH = frame?.height ?? 297.0;
-    final frameWM = frameW * unitsPerMeter; // 图幅实地宽度（米）
-    final frameHM = frameH * unitsPerMeter;
+    // 注：v3.44 起覆盖范围按"内容区"折算成图纸单位再乘 unitsPerMeter，
+    // 不再需要整幅图框的实地宽度/高度（frameWM/frameHM 已删除）。
     final contentW = (frame?.contentWidth ?? frameW);
     final contentH = (frame?.contentHeight ?? frameH);
     final cols =
