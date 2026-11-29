@@ -2575,13 +2575,17 @@ class DxfExporter {
       //   · 推开量 = (该处道路半宽) - (该处道路默认半宽)，即"加宽了多少"；
       //   · 方向用"建筑质心 → 最近路面点"的方向，整栋统一平移，
       //     避免逐顶点推导致建筑变形。
-      final pushM = roadWidthScale > 1.0;
+      // 只有"路比默认更宽"时才推建筑（v3.32 修）。
+      // 之前只判断 `roadWidthScale > 1`，漏掉了用户填「宽度(mm)」这条路径 ——
+      // 那条路上 roadWidthScale 恒为 1.0，于是建筑完全不动、压在加宽后的
+      // 路面上，看起来就是"乱七八糟"。
+      final pushM = roadWidthMm != null || roadWidthScale > 1.0;
       final ringsPerBld = <List<List<List<double>>>>[];
       for (final b in bm.buildings) {
         var rings = _toCartRings(b, baseLon, baseLat, scaleX, scaleY);
         if (pushM && rings.isNotEmpty) {
           rings = _pushBuildingOffRoads(rings, bm.roads, baseLon, baseLat,
-              scaleX, scaleY, scale, roadWidthScale);
+              scaleX, scaleY, scale, roadWidthScale, roadWidthMm);
         }
         ringsPerBld.add(rings);
         for (final ring in rings) {
@@ -2693,6 +2697,7 @@ class DxfExporter {
     double scaleY,
     int scale,
     double widthScale,
+    double? widthMm,
   ) {
     if (roads.isEmpty || rings.isEmpty) return rings;
 
@@ -2715,8 +2720,11 @@ class DxfExporter {
     var pushX = 0.0, pushY = 0.0;
 
     for (final r in roads) {
-      final halfNow = _roadHalfWidthM(r.grade, scale) * widthScale;
+      // 当前半宽：优先用显式宽度（mm），否则等级默认 × 倍数
       final halfDef = _roadHalfWidthM(r.grade, scale);
+      final halfNow = widthMm != null
+          ? _mmOf(widthMm, scale) / 2
+          : halfDef * widthScale;
       final delta = halfNow - halfDef;
       if (delta <= 1e-6) continue; // 该等级没加宽
 
@@ -2767,6 +2775,18 @@ class DxfExporter {
           for (final p in ring) [p[0] + pushX, p[1] + pushY]
         ]
     ];
+  }
+
+
+  /// 折线总长度（图纸单位）。
+  static double _pathLen(List<List<double>> pts) {
+    var sum = 0.0;
+    for (var i = 1; i < pts.length; i++) {
+      final dx = pts[i][0] - pts[i - 1][0];
+      final dy = pts[i][1] - pts[i - 1][1];
+      sum += math.sqrt(dx * dx + dy * dy);
+    }
+    return sum;
   }
 
   static void _appendRoadDualAndCenter(
@@ -2822,10 +2842,14 @@ class DxfExporter {
       // 空心（默认）：左右两条平行边线，中间不填充
       final left = _offsetPolyline(simp, halfW);
       final right = _offsetPolyline(simp, -halfW);
-      if (left.length >= 2) {
+      // **丢弃过短边线**（v3.33）：OSM 路网在交叉口会被切出大量
+      // 0.02~0.5 单位的碎段，放大后是一堆小短线，看着"乱七八糟"。
+      // 0.5 单位 ≈ 1.5 米（1:3000），比这更短的段对出图无意义。
+      const minLen = 0.5;
+      if (left.length >= 2 && _pathLen(left) >= minLen) {
         _appendPolyline(c, 'DaoLuBian', left, version: version);
       }
-      if (right.length >= 2) {
+      if (right.length >= 2 && _pathLen(right) >= minLen) {
         _appendPolyline(c, 'DaoLuBian', right, version: version);
       }
     }
