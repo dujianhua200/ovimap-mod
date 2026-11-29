@@ -36,7 +36,7 @@ void main() {
         BuildingPoly([rect(32.13000, 114.09000, 0.00020, 0.00024)], ''),
       ];
       // 高德的同一栋楼整体偏移 ~0.5m（0.0000045°），轮廓几乎一致
-      final incoming = <List<double>>[
+      final incoming = <List<List<double>>>[
         rect(32.1300045, 114.0900052, 0.00020, 0.00024),
       ];
       final kept = BasemapFetcher.dedupeBuildingRingsFor(existing, incoming);
@@ -48,7 +48,7 @@ void main() {
         BuildingPoly([rect(32.13000, 114.09000, 0.00020, 0.00024)], ''),
       ];
       // 质心偏 ~3.3m，是小区里并排的另一栋楼
-      final incoming = <List<double>>[
+      final incoming = <List<List<double>>>[
         rect(32.13003, 114.09003, 0.00020, 0.00024),
       ];
       final kept = BasemapFetcher.dedupeBuildingRingsFor(existing, incoming);
@@ -60,7 +60,7 @@ void main() {
         BuildingPoly([rect(32.13000, 114.09000, 0.00040, 0.00048)], ''),
       ];
       // 质心几乎相同，但只有 1/4 面积 —— 是大楼里的小房间，不是重复
-      final incoming = <List<double>>[
+      final incoming = <List<List<double>>>[
         rect(32.13010, 114.09012, 0.00020, 0.00024),
       ];
       final kept = BasemapFetcher.dedupeBuildingRingsFor(existing, incoming);
@@ -69,7 +69,7 @@ void main() {
 
     test('多栋互不重叠的建筑全部保留', () {
       final existing = <BuildingPoly>[];
-      final incoming = <List<double>>[
+      final incoming = <List<List<double>>>[
         rect(32.13000, 114.09000, 0.00020, 0.00024),
         rect(32.13100, 114.09100, 0.00020, 0.00024),
         rect(32.13200, 114.09200, 0.00020, 0.00024),
@@ -106,7 +106,7 @@ void main() {
       final existing = <BuildingPoly>[
         BuildingPoly([rect(32.13000, 114.09000, 0.00020, 0.00024)], ''),
       ];
-      final far = <List<double>>[
+      final far = <List<List<double>>>[
         rect(32.14000, 114.09000, 0.00020, 0.00024), // 偏 1.1km
       ];
       expect(
@@ -120,7 +120,7 @@ void main() {
   group('v3.45 建筑去重——真实量级回归', () {
     test('1000 栋网格状建筑去重后数量不变、耗时线性', () {
       // 网格间距 20m，每栋 8x10m —— 全部互不重复
-      final rings = <List<double>>[];
+      final rings = <List<List<double>>>[];
       for (var i = 0; i < 100; i++) {
         for (var j = 0; j < 10; j++) {
           rings.add(rect(
@@ -143,7 +143,7 @@ void main() {
     });
 
     test('重复率 50% 的输入：去重后正好剩一半', () {
-      final rings = <List<double>>[];
+      final rings = <List<List<double>>>[];
       for (var i = 0; i < 50; i++) {
         final r = rect(32.100 + i * 0.0002, 114.100, 0.00008, 0.00009);
         rings.add(r);

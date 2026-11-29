@@ -530,9 +530,9 @@ class BasemapFetcher {
   /// 判据：质心距 < 2m **且** 面积比 > 0.85 视为同一栋。
   /// 取 2m 是因为实测重复对最远 2.3m，而小区内相邻建筑的常规间距 ≥3m，
   /// 2m 能压住重复又不误删真实相邻建筑；面积比挡住"大裙房套小房间"。
-  static List<List<double>> _dedupeBuildingRings(
+  static List<List<List<double>>> _dedupeBuildingRings(
     List<BuildingPoly> existing,
-    List<List<double>> incoming,
+    List<List<List<double>>> incoming,
   ) {
     const gcell = 0.0002; // 约 22m 网格
     const tolDeg = 2.0 / 111320.0; // 2 米
@@ -566,7 +566,7 @@ class BasemapFetcher {
       register(b.outer);
     }
 
-    final out = <List<double>>[];
+    final out = <List<List<double>>>[];
     for (final r in incoming) {
       if (r.length < 3) continue;
       var la = 0.0, lo = 0.0;
@@ -606,9 +606,9 @@ class BasemapFetcher {
   ///
   /// 与 [coverageBboxFor] 同一约定：私有实现 + 公开薄封装，供单元测试直接
   /// 断言去重行为（`_dedupeBuildingRings` 是库私有的，测试无法直接调用）。
-  static List<List<double>> dedupeBuildingRingsFor(
+  static List<List<List<double>>> dedupeBuildingRingsFor(
     List<BuildingPoly> existing,
-    List<List<double>> incoming,
+    List<List<List<double>>> incoming,
   ) =>
       _dedupeBuildingRings(existing, incoming);
 
@@ -1155,7 +1155,7 @@ class BasemapFetcher {
             // 网络抓的与内置的两套建筑数据会把同一栋楼画成双轮廓
             // （实测用户 DXF 里 122 栋有 84 栋是重复对）。
             final kept = rings.isEmpty
-                ? const <List<double>>[]
+                ? const <List<List<double>>>[]
                 : _dedupeBuildingRings(buildingsOut, rings);
             if (kept.isNotEmpty) {
               buildingsOut = [
