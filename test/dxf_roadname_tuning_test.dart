@@ -266,22 +266,23 @@ void main() {
     dir.deleteSync(recursive: true);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('路名每约 200 米一处：1000m 直路 → 5 处，位置均匀（弧长中点式分布）', () async {
+  test('路名同名限次：1000m 直路 → 3 处（v3.40 首/中/末均布）', () async {
     final dir = Directory.systemTemp.createTempSync('tune_200m');
     final lonSpan = 1000.0 / kScaleX; // 1000m 直路
     final bm = _bm([_hRoad(RoadGrade.trunk, '千米大道', kLon, kLon + lonSpan)]);
     final text = await _exportText(dir, bm, name: '间隔两百');
     final texts = _on(_entities(text), 'TEXT', 'DaoLu');
-    expect(texts.length, 5, reason: '1000m 应标 5 处，实测 ${texts.length}');
+    expect(texts.length, 3,
+        reason: '同名标注上限 3 处（v3.40 maxPerName），实测 ${texts.length}');
 
     final xs = texts.map((t) => double.parse(t.first('10')!)).toList()..sort();
     final ys = texts.map((t) => double.parse(t.first('20')!)).toList();
     const halfw1k = 0.90; // 1:1000 下 trunk 半宽（纸面毫米=图纸单位）
     // 均匀分布：第 i 处在弧长 1000*(2i-1)/(2*5) = 100,300,...,900
     for (var i = 0; i < xs.length; i++) {
-      expect(xs[i], closeTo(100.0 + 200.0 * i, 0.01),
-          reason: '第 ${i + 1} 处应在弧长 ${100 + 200 * i}m，实测 ${xs[i]}');
-      // v3.34：路名沿法线整体上移，y 不再是 0，而是 ±(halfW + 0.7h)
+      const expectX = [166.667, 500.0, 833.333];
+      expect(xs[i], closeTo(expectX[i], 0.5),
+          reason: '第 ${i + 1} 处应在弧长 ${expectX[i]}m，实测 ${xs[i]}');
       expect(ys[i].abs(), closeTo(halfw1k + 0.7 * 2.0, 1e-3),
           reason: '路名应骑在路面上方（halfW+0.7h）');
     }

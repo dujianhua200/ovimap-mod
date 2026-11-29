@@ -257,19 +257,21 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('B. 路名在双线之间（几何对抗）', () {
-    test('1000m 水平 trunk 路：恰 5 处、x≈100/300/500/700/900、骑路面上方、h 固定、SongTi、不倒立',
+    test('1000m 水平 trunk 路：恰 3 处、x≈167/500/833（v3.40 首/中/末均布）、骑路面上方、h 固定、SongTi、不倒立',
         () async {
       final dir = Directory.systemTemp.createTempSync('qa_h1000');
       final doc = await _exportDoc(
           dir, _bm([_hRoad('HWY1000', RoadGrade.trunk, 1000)]));
       final texts = doc.on('TEXT', 'DaoLu').where((t) => t.first('1') == 'HWY1000').toList();
-      expect(texts.length, 5, reason: '1000m 路应恰有 5 处路名');
+      expect(texts.length, 3,
+          reason: '1000m 路同名限次 3 处（v3.40 maxPerName）');
 
       final halfW = _halfWm(RoadGrade.trunk);
       final xs = texts.map((t) => _d(t.first('10'))).toList()..sort();
-      for (var i = 0; i < 5; i++) {
+      const expectMs = [166.667, 500.0, 833.333];
+      for (var i = 0; i < 3; i++) {
         // 米 → 图纸单位（1:3000 下 1 单位=3 米）
-        final expectX = _mToUnits(100.0 + 200.0 * i);
+        final expectX = _mToUnits(expectMs[i]);
         expect((xs[i] - expectX).abs(),
             lessThanOrEqualTo(_mToUnits(1.5)),
             reason: '第 ${i + 1} 处 x=${xs[i]} 应≈$expectX（弧长均布 L*(2i-1)/2n）');
