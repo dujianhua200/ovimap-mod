@@ -156,13 +156,13 @@ void main() {
     // 设计表：等级 → 半宽（纸面毫米）
     // v3.9.5 起路宽整体加倍（用户反馈"路有点窄"）。
     const halfMm = <RoadGrade, double>{
-      RoadGrade.trunk: 0.90,
-      RoadGrade.primary: 0.76,
-      RoadGrade.secondary: 0.60,
-      RoadGrade.tertiary: 0.50,
-      RoadGrade.residential: 0.36,
-      RoadGrade.service: 0.24,
-      RoadGrade.other: 0.20,
+      RoadGrade.trunk: 2.25,
+      RoadGrade.primary: 1.90,
+      RoadGrade.secondary: 1.50,
+      RoadGrade.tertiary: 1.25,
+      RoadGrade.residential: 0.90,
+      RoadGrade.service: 0.60,
+      RoadGrade.other: 0.50,
     };
 
     final observed = <RoadGrade, double>{};
@@ -207,7 +207,7 @@ void main() {
     }
 
     // 反向红线：绝不是"真实路宽 12m → 半宽 6m"
-    expect(observed[RoadGrade.trunk]!, lessThan(1.0),
+    expect(observed[RoadGrade.trunk]!, lessThan(3.0),
         reason: '主干半宽必须远小于真实路宽（否则"路太粗"复发）');
 
     dir.deleteSync(recursive: true);
@@ -411,7 +411,7 @@ void main() {
         way('cycleway', 100.12),
         way('pedestrian', 100.13),
         way('bridleway', 100.14),
-        way('footway', 100.20, name: '有名步道'),
+        way('footway', 100.50, name: '有名步道'),
       ]
     });
     final roads = OverpassClient.parseRoads(json);

@@ -130,12 +130,12 @@ void main() {
     expect(g2 / g1, closeTo(3.0, 0.1), reason: '宽度应线性可控');
   });
 
-  test('不给宽度时按等级默认（secondary 半宽 0.60 → 间距 1.2）', () async {
+  test('不给宽度时按等级默认（secondary 半宽 1.50 → 间距 3.0）', () async {
     final t = await exportWith();
     final e = edges(t);
     final gap = (e.xs[0] - e.xs[1]).abs();
     // ignore: avoid_print
     print('默认宽度: 间距 ${gap.toStringAsFixed(2)}');
-    expect(gap, closeTo(1.2, 0.05), reason: 'secondary 默认全宽 1.2');
+    expect(gap, closeTo(3.0, 0.05), reason: 'secondary 默认全宽 3.0');
   });
 }

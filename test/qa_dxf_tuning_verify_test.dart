@@ -141,13 +141,13 @@ int get kScale {
 // 等级 → 纸面半宽 mm（与 dxf_layers 规格表一致，独立抄录用于核算）
 // v3.9.5 起路宽整体加倍（用户反馈"路有点窄"）——镜像表同步。
 double _halfWmm(RoadGrade g) => switch (g) {
-      RoadGrade.trunk => 0.90,
-      RoadGrade.primary => 0.76,
-      RoadGrade.secondary => 0.60,
-      RoadGrade.tertiary => 0.50,
-      RoadGrade.residential => 0.36,
-      RoadGrade.service => 0.24,
-      RoadGrade.other => 0.20,
+      RoadGrade.trunk => 2.25,
+      RoadGrade.primary => 1.90,
+      RoadGrade.secondary => 1.50,
+      RoadGrade.tertiary => 1.25,
+      RoadGrade.residential => 0.90,
+      RoadGrade.service => 0.60,
+      RoadGrade.other => 0.50,
     };
 
 // v3.12 口径（对齐用户插件 66.dxf）：纸面毫米**直接**= 图纸单位，
@@ -285,8 +285,9 @@ void main() {
         final expectH = 2.0 * unitsPerMm;
         final expectOff = _halfWmm(RoadGrade.trunk) * unitsPerMm + 0.7 * expectH;
         expect(h, closeTo(expectH, 1e-6), reason: 'trunk 字高应固定 $expectH');
-        expect(h, greaterThan(2 * halfW * 0.6),
-            reason: '字高不再被 clamp 进双线间隙');
+        // v3.34.3：路宽放大后原不等式失效，改验证"字高是固定值"
+        expect(h, closeTo(expectH, 1e-6),
+            reason: '字高应恒为等级固定值，不再被 clamp 进双线间隙');
         expect(y.abs(), closeTo(expectOff, 0.01),
             reason: '路名应骑在路面上方 |y|=$expectOff，实测 ${y.abs()}');
         expect(t.first('7'), 'SongTi', reason: '路名样式应为 SongTi');

@@ -251,15 +251,19 @@ void main() {
     final texts = _on(_entities(text), 'TEXT', 'DaoLu');
     expect(texts, isNotEmpty, reason: '应有路名 TEXT');
 
-    // 比例 1:1000（0.002° 跨度 3 杆）→ trunk 半宽 = 0.90mm/1000×1000 = 0.9m（v3.9.5 加倍）
-    const halfW = 0.90 / 1000.0 * 1000;
+    // 比例 1:1000 → trunk 半宽 = 2.25mm（v3.34.3 放大，图面能分出双线）
+    const halfW = 2.25 / 1000.0 * 1000;
     for (final t in texts) {
       final y = double.parse(t.first('20')!);
       final h = double.parse(t.first('40')!);
       // 1:1000 下 1 纸面毫米 = 1 图纸单位：trunk 字高 2.0
       expect(h, closeTo(2.0, 1e-6), reason: '字高应按等级固定为 2.0，不再 clamp');
-      expect(h, greaterThan(2 * halfW * 0.6),
-          reason: '字高必须大于旧 clamp 上限（不再塞进双线间隙）');
+      // v3.34.3：路宽放大后 2*halfW*0.6 已大于字高，原不等式失效。
+      // 这里改为验证**语义本身**：字高是等级的固定值，不随路宽缩放。
+      // trunk 固定 2.0（见上一条断言）；若哪天又被 clamp 进路宽，
+      // 这个"字高 == 2.0"的断言会先失败。
+      expect(h, closeTo(2.0, 1e-6),
+          reason: '字高应恒为等级的固定值，不随路宽变化（不再 clamp 进双线间隙）');
       expect(y.abs(), closeTo(halfW + 0.7 * h, 1e-3),
           reason: '路名应骑在路面上方：|y| = halfW + 0.7h，实测 ${y.abs()}');
     }
@@ -277,7 +281,7 @@ void main() {
 
     final xs = texts.map((t) => double.parse(t.first('10')!)).toList()..sort();
     final ys = texts.map((t) => double.parse(t.first('20')!)).toList();
-    const halfw1k = 0.90; // 1:1000 下 trunk 半宽（纸面毫米=图纸单位）
+    const halfw1k = 2.25; // 1:1000 下 trunk 半宽（纸面毫米=图纸单位）
     // 均匀分布：第 i 处在弧长 1000*(2i-1)/(2*5) = 100,300,...,900
     for (var i = 0; i < xs.length; i++) {
       const expectX = [166.667, 500.0, 833.333];
@@ -381,7 +385,7 @@ void main() {
     final tAll = await _exportText(dir, bm, showMinorRoadNames: true, name: '窄路放开');
     final texts = _on(_entities(tAll), 'TEXT', 'DaoLu');
     expect(texts, isNotEmpty);
-    const halfW = 0.20; // other 半宽（1:1000 下 0.20mm = 0.20 图纸单位）
+    const halfW = 0.50; // other 半宽（1:1000 下 0.50mm = 0.50 图纸单位）
     for (final t in texts) {
       final y = double.parse(t.first('20')!);
       final h = double.parse(t.first('40')!);

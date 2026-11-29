@@ -427,7 +427,7 @@ void main() {
     // 旧口径是 `halfMm / 1000 * scale`（纸面 mm 当"米 × 比例"），
     // 1:3000 时放大 3 倍；用户插件（66.dxf 实测）是"纸面 mm 直接当图纸单位"，
     // 本用例随之更新，仍保留"南北/东西一致、不退化到最小档"的核心断言。
-    const halfMm = 0.90; // v3.9.5 路宽加倍
+    const halfMm = 2.25; // v3.34.3 放大（图面可辨）
     final expNS = halfMm;
     final nsRoad = BasemapData(
       roads: [

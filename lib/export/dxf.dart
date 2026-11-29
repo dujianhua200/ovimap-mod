@@ -4171,15 +4171,26 @@ class DxfExporter {
       _mmOf(_roadLabelMm(g), scale);
 
   /// 等级 → 半宽（纸面毫米）。
-  /// 路宽（纸面毫米，v3.9.5 起整体**放大一倍**——用户反馈"路有点窄"）。
+  ///
+  /// ## 历史
+  /// v3.9.5 整体放大一倍（"路有点窄"）；v3.34.3 再放大 2.5 倍。
+  ///
+  /// ## 为什么 v3.34.3 又放大
+  /// 用户："道路绝对有重复的"。实测其 dxf：49 条边线里 33 组等长线对，
+  /// 间距集中在 **1.000 图纸单位**，而整幅杆路跨 344 单位。
+  /// 1/344 ≈ 0.3% —— CAD 里缩放后两条边线糊成一条，看着就是"重复线"。
+  ///
+  /// 空心路幅的边线间距 = 2×半宽，所以半宽必须够大，两条线才分得开。
+  /// 下面按"1:3000 的 A3 图上肉眼可辨"取值（纸面毫米，_mmOf 恒等）：
+  /// 全宽 trunk 4.5 / residential 1.8 / service 1.2。
   static double _roadHalfWidthMm(RoadGrade g) => switch (g) {
-        RoadGrade.trunk => 0.90,
-        RoadGrade.primary => 0.76,
-        RoadGrade.secondary => 0.60,
-        RoadGrade.tertiary => 0.50,
-        RoadGrade.residential => 0.36,
-        RoadGrade.service => 0.24,
-        RoadGrade.other => 0.20,
+        RoadGrade.trunk => 2.25,
+        RoadGrade.primary => 1.90,
+        RoadGrade.secondary => 1.50,
+        RoadGrade.tertiary => 1.25,
+        RoadGrade.residential => 0.90,
+        RoadGrade.service => 0.60,
+        RoadGrade.other => 0.50,
       };
 
   /// 等级 → 路名字号（纸面毫米）。
