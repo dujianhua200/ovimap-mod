@@ -643,6 +643,131 @@ class BasemapFetcher {
   ) =>
       _dedupeBuildingRings(existing, incoming);
 
+  /// 内置建筑**邻域抑制**（v3.47）：网络数据已经覆盖到的地方，不再补内置。
+  ///
+  /// ## 为什么需要这一层（与 [_dedupeBuildingRings] 分工不同）
+  ///
+  /// 去重只处理"同一栋楼被画两遍"。但用户实际看到的问题是更根本的一种：
+  /// **同一片场地里同时存在两套精度完全不同的建筑库** —— 用户原话
+  /// "2 个矢量程度不一样，看着是没重复，实际上是一个地方"。
+  ///
+  /// 实测（用户 2026-11-30 的 DXF，`98989.dxf`，68 栋建筑）：
+  ///   - 粗族 56 栋：4 点矩形，填充率 0.917，21% 严格轴对齐；
+  ///   - 精族 12 栋：8~12 点精细轮廓，填充率 0.684；
+  ///   - 两族**在空间上互补**：20×20 网格下 coarse 占 50 格、fine 占 12 格，
+  ///     **共有格只有 1 个（8%）**。
+  ///
+  /// 也就是说两族画的**本来就不是同一栋楼**：内置库（`.ovbld`）铺满全域、
+  /// 以 4 点小矩形为主（该区域 955 环、面积中位数 107 ㎡），网络数据
+  /// （Overpass/OSM）只在少数位置给出精细轮廓（68 栋、面积中位数 395 ㎡）。
+  /// 这种情况下 bboxIoU / 中心距 / 形状指纹 / 整体平移 **全部 0 命中**
+  /// （见 `_dedupeBuildingRings` 的注释），去重救不了观感问题。
+  ///
+  /// ## 判据：以网络建筑为"已覆盖"锚点，半径内不补内置
+  ///
+  /// 商业地形图的做法是"一个图幅只出一套建筑"。这里按**距离网络建筑的
+  /// 远近**决定是否补内置：
+  ///   - 距任一网络建筑 ≤ [radiusM] → 认为该处网络已有权威数据，丢弃内置环；
+  ///   - 更远 → 网络没覆盖，内置用来补白。
+  ///
+  /// 半径取值依据（`98989.dxf` 该区域实测，网络 68 栋 / 内置 955 环）：
+  ///   - 10m → 内置保留 94%；15m → 85%；20m → 77%；
+  ///   - **25m → 70%；30m → 60%**；
+  ///   - 40m → 46%；50m → 33%。
+  /// 取 30m：既能把与网络建筑贴在一起的内置副本清掉，又不会在城市里
+  /// 把内置库挖空（保留 60%，空白区域仍有建筑可画）。
+  ///
+  /// [existing] 是**已经确定的**建筑（网络数据 + 先前的内置批次），
+  /// [incoming] 是本批待并入的内置环（每环是 `[[lat, lon], ...]`）。
+  static List<List<List<double>>> _suppressBundledNearNet(
+    List<BuildingPoly> existing,
+    List<List<List<double>>> incoming, {
+    double radiusM = 30.0,
+  }) {
+    if (existing.isEmpty || incoming.isEmpty) return incoming;
+
+    // 参考纬度：取已有建筑的第一个点，缺失时按信阳（32.13°）兜底。
+    var cosLat = math.cos(32.13 * math.pi / 180).abs();
+    for (final b in existing) {
+      final o = b.outer;
+      if (o.isEmpty) continue;
+      cosLat = math.cos(o.first[0] * math.pi / 180).abs();
+      break;
+    }
+    cosLat = cosLat.clamp(0.05, 1.0);
+
+    // 度 → 米（局部平面近似；30m 量级足够准）
+    const mPerDegLat = 110540.0;
+    final mPerDegLon = 111320.0 * cosLat;
+
+    // **两个方向的格边长都取 radiusM**，查询时看 3×3 邻域才能保证覆盖
+    // 半径内的全部候选。若经度共用纬度格（30m ≈ 0.00027°，在 32°N 只有
+    // 22.9m），经度方向 23~30m 的副本会落到隔一格被漏判。
+    final cellLat = radiusM / mPerDegLat;
+    final cellLon = radiusM / mPerDegLon;
+    final grid = <String, List<List<double>>>{};
+
+    String gk(int i, int j) => '$i|$j';
+    int gi(double lat) => (lat / cellLat).floor();
+    int gj(double lon) => (lon / cellLon).floor();
+
+    void register(double lat, double lon) {
+      (grid[gk(gi(lat), gj(lon))] ??= <List<double>>[]).add([lat, lon]);
+    }
+
+    for (final b in existing) {
+      final o = b.outer;
+      if (o.isEmpty) continue;
+      var la = 0.0, lo = 0.0;
+      for (final p in o) {
+        la += p[0];
+        lo += p[1];
+      }
+      register(la / o.length, lo / o.length);
+    }
+    if (grid.isEmpty) return incoming;
+
+    final out = <List<List<double>>>[];
+    for (final r in incoming) {
+      if (r.length < 3) continue;
+      var la = 0.0, lo = 0.0;
+      for (final p in r) {
+        la += p[0];
+        lo += p[1];
+      }
+      la /= r.length;
+      lo /= r.length;
+
+      var hit = false;
+      final i0 = gi(la), j0 = gj(lo);
+      outer:
+      for (var i = i0 - 1; i <= i0 + 1 && !hit; i++) {
+        for (var j = j0 - 1; j <= j0 + 1; j++) {
+          final bucket = grid[gk(i, j)];
+          if (bucket == null) continue;
+          for (final q in bucket) {
+            final dLat = (la - q[0]) * mPerDegLat;
+            final dLon = (lo - q[1]) * mPerDegLon;
+            if (dLat * dLat + dLon * dLon <= radiusM * radiusM) {
+              hit = true;
+              break outer;
+            }
+          }
+        }
+      }
+      if (!hit) out.add(r);
+    }
+    return out;
+  }
+
+  /// 测试/诊断入口：内置建筑邻域抑制（与 [dedupeBuildingRingsFor] 同一约定）。
+  static List<List<List<double>>> suppressBundledNearNetFor(
+    List<BuildingPoly> existing,
+    List<List<List<double>>> incoming, {
+    double radiusM = 30.0,
+  }) =>
+      _suppressBundledNearNet(existing, incoming, radiusM: radiusM);
+
   /// 给数据来源打标记（`+内置`），并避免重复叠加同一个后缀。
   static String _srcTag(String base, String tag) =>
       base.contains(tag) ? base : '$base$tag';
@@ -1185,9 +1310,18 @@ class BasemapFetcher {
             // v3.45：**并入前必须去重**。图幅模式下 needBld 恒为 true，
             // 网络抓的与内置的两套建筑数据会把同一栋楼画成双轮廓
             // （实测用户 DXF 里 122 栋有 84 栋是重复对）。
-            final kept = rings.isEmpty
+            // v3.47：**先按几何去重，再做邻域抑制**。
+            //
+            // 去重解决"同一栋楼画两遍"；抑制解决"同一片场地里两套精度
+            // 完全不同的库并存"（用户原话"2 个矢量程度不一样，看着是
+            // 没重复，实际上是一个地方"）。网络数据已经覆盖到的位置
+            // 不再补内置的低精度 4 点矩形，一个图幅只出一套权威轮廓。
+            final deduped = rings.isEmpty
                 ? const <List<List<double>>>[]
                 : _dedupeBuildingRings(buildingsOut, rings);
+            final kept = deduped.isEmpty
+                ? deduped
+                : _suppressBundledNearNet(buildingsOut, deduped);
             if (kept.isNotEmpty) {
               buildingsOut = [
                 ...buildingsOut,
