@@ -1886,19 +1886,29 @@ class DxfExporter {
         final sdx = b[0] - a[0], sdy = b[1] - a[1];
         final sl = math.sqrt(sdx * sdx + sdy * sdy);
         if (sl < 1e-12) continue;
-        final da = nearestSeg(a[0], a[1], dir);
-        if (da > tol) continue;
-        final dirA = <double>[dir[0], dir[1]];
-        final db = nearestSeg(b[0], b[1], dir);
-        if (db > tol) continue;
-        // 同向性用两端各自最近线段的方向平均，避免端点附近方向抖动
-        var cosA = (sdx * dirA[0] + sdy * dirA[1]) / sl;
-        var cosB = (sdx * dir[0] + sdy * dir[1]) / sl;
-        if (cosA < 0 && cosB < 0) {
-          cosA = -cosA;
-          cosB = -cosB;
+        // v3.45：**三点采样判定**（起点/中点/末点，命中 ≥2 且同向）。
+        // 旧版要求"两端都在 tol 内"，短段一端略微探出长段末端时会被漏掉：
+        // 实测用户 DXF 里 road1（3.67 单位）90% 压在 road3（28.35 单位）上，
+        // 末点超出 1.08 > tol 0.6 就整段留下，图上就是一段多余的平行线。
+        // 改三点后这种"大部分重叠、末端探头"的段能被正确剔除；
+        // 而 T 型接头的连接段（一端在主路、中点已离开、另一端在支路）
+        // 只有 1/3 命中，不会被误删。
+        var hit = 0;
+        var cosSum = 0.0;
+        var cosN = 0;
+        for (final t in const [0.0, 0.5, 1.0]) {
+          final px = a[0] + sdx * t, py = a[1] + sdy * t;
+          final d = nearestSeg(px, py, dir);
+          if (d > tol) continue;
+          var c = (sdx * dir[0] + sdy * dir[1]) / sl;
+          if (c < 0) c = -c; // 反向折线
+          cosSum += c;
+          cosN++;
+          hit++;
         }
-        if (cosA < 0.9 || cosB < 0.9) continue;
+        if (hit < 2) continue;
+        if (cosN == 0) continue;
+        if (cosSum / cosN < 0.9) continue;
         dup++;
       }
       final segCount = pts.length - 1;

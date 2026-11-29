@@ -516,6 +516,102 @@ class BasemapFetcher {
     return false;
   }
 
+  /// 内置建筑并入前的几何去重（v3.45）。
+  ///
+  /// 背景：v3.39 起图幅模式恒并入内置底图，而 OSM 与高德两套建筑数据对
+  /// 同一栋楼的**位置差 0.2~2m、轮廓几乎一致**。旧代码直接
+  /// `for (final ring in rings) BuildingPoly([ring], '')` 全量叠加，
+  /// 用户看到的就是"建筑矢量到处是重复的双轮廓"。
+  ///
+  /// 实测（用户 2026-11-29 的 DXF）：122 栋里 **42 对**顶点数相同、
+  /// 面积比 >0.99、中心距 0.06~0.77 图纸单位（1:3000 → 0.2~2.3m），
+  /// 涉及 84 栋（69%）—— 就是同一栋楼画了两遍。
+  ///
+  /// 判据：质心距 < 2m **且** 面积比 > 0.85 视为同一栋。
+  /// 取 2m 是因为实测重复对最远 2.3m，而小区内相邻建筑的常规间距 ≥3m，
+  /// 2m 能压住重复又不误删真实相邻建筑；面积比挡住"大裙房套小房间"。
+  static List<List<double>> _dedupeBuildingRings(
+    List<BuildingPoly> existing,
+    List<List<double>> incoming,
+  ) {
+    const gcell = 0.0002; // 约 22m 网格
+    const tolDeg = 2.0 / 111320.0; // 2 米
+    final grid = <String, List<int>>{};
+    final cents = <List<double>>[]; // 每项 [lat, lon, area]
+    String gk(double la, double lo) =>
+        '${(la / gcell).floor()}|${(lo / gcell).floor()}';
+    double ringArea(List<List<double>> r) {
+      var acc = 0.0;
+      for (var i = 1; i < r.length; i++) {
+        acc += r[i - 1][1] * r[i][0] - r[i][1] * r[i - 1][0];
+      }
+      return acc.abs() / 2;
+    }
+
+    void register(List<List<double>> r) {
+      if (r.length < 3) return;
+      var la = 0.0, lo = 0.0;
+      for (final p in r) {
+        la += p[0];
+        lo += p[1];
+      }
+      la /= r.length;
+      lo /= r.length;
+      final idx = cents.length;
+      cents.add([la, lo, ringArea(r)]);
+      (grid[gk(la, lo)] ??= <int>[]).add(idx);
+    }
+
+    for (final b in existing) {
+      register(b.outer);
+    }
+
+    final out = <List<double>>[];
+    for (final r in incoming) {
+      if (r.length < 3) continue;
+      var la = 0.0, lo = 0.0;
+      for (final p in r) {
+        la += p[0];
+        lo += p[1];
+      }
+      la /= r.length;
+      lo /= r.length;
+      final area = ringArea(r);
+      final ci = (la / gcell).floor(), cj = (lo / gcell).floor();
+      var dup = false;
+      for (var di = -1; di <= 1 && !dup; di++) {
+        for (var dj = -1; dj <= 1 && !dup; dj++) {
+          final bucket = grid['${ci + di}|${cj + dj}'];
+          if (bucket == null) continue;
+          for (final k in bucket) {
+            final c = cents[k];
+            if ((c[0] - la).abs() > tolDeg) continue;
+            if ((c[1] - lo).abs() > tolDeg) continue;
+            final hi = math.max(c[2], area), lo2 = math.min(c[2], area);
+            if (hi <= 0) continue;
+            if (lo2 / hi < 0.85) continue;
+            dup = true;
+            break;
+          }
+        }
+      }
+      if (dup) continue;
+      out.add(r);
+      register(r);
+    }
+    return out;
+  }
+
+  /// 测试/诊断入口：把 [incoming] 里与 [existing] 或彼此**几何重合**的环剔除。
+  ///
+  /// 与 [coverageBboxFor] 同一约定：私有实现 + 公开薄封装，供单元测试直接
+  /// 断言去重行为（`_dedupeBuildingRings` 是库私有的，测试无法直接调用）。
+  static List<List<double>> dedupeBuildingRingsFor(
+    List<BuildingPoly> existing,
+    List<List<double>> incoming,
+  ) =>
+      _dedupeBuildingRings(existing, incoming);
+
   /// 给数据来源打标记（`+内置`），并避免重复叠加同一个后缀。
   static String _srcTag(String base, String tag) =>
       base.contains(tag) ? base : '$base$tag';
@@ -1055,13 +1151,19 @@ class BasemapFetcher {
           }
           if (needBld && bundled.buildingsLoaded) {
             final rings = bundled.buildingsIn(bbox[1], bbox[0], bbox[3], bbox[2]);
-            if (rings.isNotEmpty) {
+            // v3.45：**并入前必须去重**。图幅模式下 needBld 恒为 true，
+            // 网络抓的与内置的两套建筑数据会把同一栋楼画成双轮廓
+            // （实测用户 DXF 里 122 栋有 84 栋是重复对）。
+            final kept = rings.isEmpty
+                ? const <List<double>>[]
+                : _dedupeBuildingRings(buildingsOut, rings);
+            if (kept.isNotEmpty) {
               buildingsOut = [
                 ...buildingsOut,
                 // **建筑名留空**：兜底数据没有建筑名，写占位文字会在图上
                 // 出现满屏"内置兜底"（用户反馈"全是乱码"）。
                 // 空名 = 只画轮廓，不写文字。
-                for (final ring in rings) BuildingPoly([ring], '')
+                for (final ring in kept) BuildingPoly([ring], '')
               ];
               bldReport = DatasetReport(
                 FetchState.ok,
