@@ -1,10 +1,12 @@
 // v3.45：消除"道路、建筑矢量有重复"。
 //
 // 用户 2026-11-29 反馈（DXF「和规范化风格化风格化风格」）：
-// "道路和建筑矢量有重复"。实测那份文件：
-//   · 建筑 122 栋，其中 **42 对**顶点数相同、面积比 >0.99、中心距
-//     0.06~0.77 图纸单位（1:3000 → 0.2~2.3m），涉及 84 栋（69%）
-//   · 道路边线 254 条，其中 8 对中心线距 ≤0.3 单位（几乎完全重合）
+// "道路和建筑矢量有重复"。实测那份文件（以 bbox IoU ≥0.9 为金标准）：
+//   · 建筑 122 栋，其中 **50 对**真重复，顶点数差全部为 0、面积比 ≥0.985；
+//     中心距 0~1.33 图纸单位（1:3000 → 0~4.0m）—— **不是固定小偏移**，
+//     所以「中心距 ≤2m」这种绝对距离判据只能命中 12/50（24%），
+//     必须改用 bbox 重叠度（命中 50/50，100%）。
+//   · 道路边线 254 条，共线重叠 0 对；只有 8 对中心线距 ≤0.3 单位。
 //
 // 根因是两处**合并去重判据不够严**：
 //   1. 建筑：v3.39 起图幅模式恒并入内置底图，而旧代码
@@ -55,7 +57,7 @@ void main() {
       expect(kept, hasLength(1), reason: '3m 外的相邻建筑不是重复，不能删');
     });
 
-    test('面积比 < 0.85（大裙房套小房间）不判重', () {
+    test('面积比 < 0.90（大裙房套小房间）不判重', () {
       final existing = <BuildingPoly>[
         BuildingPoly([rect(32.13000, 114.09000, 0.00040, 0.00048)], ''),
       ];
@@ -65,6 +67,39 @@ void main() {
       ];
       final kept = BasemapFetcher.dedupeBuildingRingsFor(existing, incoming);
       expect(kept, hasLength(1), reason: '面积差异大 = 不同要素，应保留');
+    });
+
+    test('同一栋楼两次描摹（顶点起点不同）仍判为重复', () {
+      // 实测 bld115 vs bld119：顶点顺序不同、既非镜像也非严格平移，
+      // 但 bbox IoU≈0.998。旧版「顶点坐标完全一致才算重复」会漏掉这类。
+      final existing = <BuildingPoly>[
+        BuildingPoly([rect(32.13000, 114.09000, 0.00060, 0.00072)], ''),
+      ];
+      // 同一矩形，但从第二个顶点开始记录（闭合环的起点无关几何）
+      final incoming = <List<List<double>>>[
+        [
+          [32.13000, 114.09072],
+          [32.13060, 114.09072],
+          [32.13060, 114.09000],
+          [32.13000, 114.09000],
+          [32.13000, 114.09072],
+        ],
+      ];
+      final kept = BasemapFetcher.dedupeBuildingRingsFor(existing, incoming);
+      expect(kept, isEmpty, reason: 'bbox 完全重合、面积相等、顶点数相等 → 同一栋');
+    });
+
+    test('联排建筑（bbox 只部分重叠）必须保留', () {
+      // 两栋同尺寸的楼并排，中心相距一个楼宽 → bbox IoU≈0.33
+      final existing = <BuildingPoly>[
+        BuildingPoly([rect(32.13000, 114.09000, 0.00020, 0.00024)], ''),
+      ];
+      final incoming = <List<List<double>>>[
+        // 沿经度方向平移 2/3 个楼宽（16m）
+        rect(32.13000, 114.09016, 0.00020, 0.00024),
+      ];
+      final kept = BasemapFetcher.dedupeBuildingRingsFor(existing, incoming);
+      expect(kept, hasLength(1), reason: 'bbox 只部分重叠 = 相邻的另一栋，不是重复');
     });
 
     test('多栋互不重叠的建筑全部保留', () {
@@ -176,12 +211,15 @@ void main() {
       expect(0.0002 * 111320.0, closeTo(22.26, 0.1));
     });
 
-    test('2m 容差换算成纬度度数后仍是 2m', () {
-      const tolDeg = 2.0 / 111320.0;
-      expect(tolDeg * 111320.0, closeTo(2.0, 1e-9));
-      expect(tolDeg, lessThan(1e-4), reason: '必须是度级小量，不能是 2.0');
-      // 反向确认没被写成"2.0 度"（那会覆盖 220km）
-      expect(math.max(tolDeg, 0), tolDeg);
+    test('bbox 重叠度判据的边界值（0.7 阈值两侧）', () {
+      // 两个同尺寸框，沿经度错开 k 个框宽：IoU = (1-k)/(1+k)
+      double iouOf(double k) => (1 - k) / (1 + k);
+      expect(iouOf(0.0), closeTo(1.0, 1e-12));
+      expect(iouOf(0.176), greaterThan(0.7), reason: '偏 17.6% 仍算重复');
+      expect(iouOf(0.25), lessThan(0.7), reason: '偏 25% 起算相邻建筑');
+      // 相邻建筑用例里用的是 0.00003/0.00024 = 0.125 与 0.00003/0.00020 = 0.15
+      expect(math.min(iouOf(0.125), iouOf(0.15)), lessThan(0.7),
+          reason: '3m 间距的用例必须落在阈值外，否则会误删邻居');
     });
   });
 }

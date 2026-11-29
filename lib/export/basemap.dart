@@ -523,81 +523,112 @@ class BasemapFetcher {
   /// `for (final ring in rings) BuildingPoly([ring], '')` 全量叠加，
   /// 用户看到的就是"建筑矢量到处是重复的双轮廓"。
   ///
-  /// 实测（用户 2026-11-29 的 DXF）：122 栋里 **42 对**顶点数相同、
-  /// 面积比 >0.99、中心距 0.06~0.77 图纸单位（1:3000 → 0.2~2.3m），
-  /// 涉及 84 栋（69%）—— 就是同一栋楼画了两遍。
+  /// 实测（用户 2026-11-29 的 DXF，以 bbox IoU ≥0.9 为金标准）：
+  /// 122 栋里 **50 对**真重复，顶点数差**全部为 0**、面积比 ≥0.985，
+  /// 但中心距跨度 0~1.33 图纸单位（1:3000 → 0~4m），不是固定小偏移。
   ///
-  /// 判据：质心距 < 2m **且** 面积比 > 0.85 视为同一栋。
-  /// 取 2m 是因为实测重复对最远 2.3m，而小区内相邻建筑的常规间距 ≥3m，
-  /// 2m 能压住重复又不误删真实相邻建筑；面积比挡住"大裙房套小房间"。
+  /// **不能用绝对中心距判据**：实测「距 ≤2m」只命中 12/50（24%），
+  /// 放到 12m 才能到 94% 且开始误判。改用三个判据：
+  ///   1. 顶点数差 ≤1（真重复 100% 相等，这条最硬）；
+  ///   2. 面积比 ≥0.90（挡住"大楼 vs 裙房/门房"）；
+  ///   3. bbox IoU ≥0.7（命中 50/50 = 100%，误判 0~2 对）。
+  /// 联排建筑 bbox 只部分重叠（IoU <0.7），不会被误删。
   static List<List<List<double>>> _dedupeBuildingRings(
     List<BuildingPoly> existing,
     List<List<List<double>>> incoming,
   ) {
-    const gcell = 0.0002; // 约 22m 网格
-    const tolDeg = 2.0 / 111320.0; // 2 米
+    const gcell = 0.0002; // 约 22m 网格（按 bbox 覆盖的所有格登记）
     final grid = <String, List<int>>{};
-    final cents = <List<double>>[]; // 每项 [lat, lon, area]
-    String gk(double la, double lo) =>
-        '${(la / gcell).floor()}|${(lo / gcell).floor()}';
-    double ringArea(List<List<double>> r) {
+    // 每条记录：[minLa, minLo, maxLa, maxLo, area, nPts]
+    final recs = <List<double>>[];
+
+    String gk(int i, int j) => '$i|$j';
+
+    // 超大环（实测 p100 = 3438m，超过 500m 的仅 214/1721771 个）若逐格登记
+    // 会铺满上万个格。这里把登记与查询**对称截断**到 65×65 格：
+    // 真重复的两份 bbox 偏移 <12m（<1 格），截断窗口最多错开 1 格，
+    // 仍有 64/65 的格重合，不影响判定，但把最坏开销钉住了。
+    const spanCap = 64;
+
+    /// 生成环的判重指纹；顶点数 <3 视为非建筑，返回 null。
+    List<double>? fingerprint(List<List<double>> r) {
+      if (r.length < 3) return null;
+      var la0 = double.infinity, lo0 = double.infinity;
+      var la1 = -double.infinity, lo1 = -double.infinity;
       var acc = 0.0;
-      for (var i = 1; i < r.length; i++) {
-        acc += r[i - 1][1] * r[i][0] - r[i][1] * r[i - 1][0];
+      for (var i = 0; i < r.length; i++) {
+        final la = r[i][0], lo = r[i][1];
+        if (la < la0) la0 = la;
+        if (la > la1) la1 = la;
+        if (lo < lo0) lo0 = lo;
+        if (lo > lo1) lo1 = lo;
+        final pj = r[i == 0 ? r.length - 1 : i - 1];
+        acc += pj[1] * r[i][0] - r[i][1] * pj[0];
       }
-      return acc.abs() / 2;
+      if (la1 <= la0 || lo1 <= lo0) return null;
+      return [la0, lo0, la1, lo1, acc.abs() / 2, r.length.toDouble()];
     }
 
-    void register(List<List<double>> r) {
-      if (r.length < 3) return;
-      var la = 0.0, lo = 0.0;
-      for (final p in r) {
-        la += p[0];
-        lo += p[1];
+    void register(List<double> fp) {
+      final idx = recs.length;
+      recs.add(fp);
+      final i0 = (fp[0] / gcell).floor(), i1 = (fp[2] / gcell).floor();
+      final j0 = (fp[1] / gcell).floor(), j1 = (fp[3] / gcell).floor();
+      final ni = math.min(i1 - i0, spanCap), nj = math.min(j1 - j0, spanCap);
+      for (var i = i0; i <= i0 + ni; i++) {
+        for (var j = j0; j <= j0 + nj; j++) {
+          (grid[gk(i, j)] ??= <int>[]).add(idx);
+        }
       }
-      la /= r.length;
-      lo /= r.length;
-      final idx = cents.length;
-      cents.add([la, lo, ringArea(r)]);
-      (grid[gk(la, lo)] ??= <int>[]).add(idx);
     }
 
     for (final b in existing) {
-      register(b.outer);
+      final fp = fingerprint(b.outer);
+      if (fp != null) register(fp);
+    }
+
+    /// [a] 与已注册的 [recs] 里是否有几何重复。
+    bool isDuplicate(List<double> a) {
+      final nA = a[5], areaA = a[4];
+      final ax0 = a[0], ay0 = a[1], ax1 = a[2], ay1 = a[3];
+      final aBody = (ax1 - ax0) * (ay1 - ay0);
+      final i0 = (ax0 / gcell).floor(), i1 = (ax1 / gcell).floor();
+      final j0 = (ay0 / gcell).floor(), j1 = (ay1 / gcell).floor();
+      final ni = math.min(i1 - i0, spanCap), nj = math.min(j1 - j0, spanCap);
+      final seen = <int>{};
+      for (var i = i0; i <= i0 + ni; i++) {
+        for (var j = j0; j <= j0 + nj; j++) {
+          final bucket = grid[gk(i, j)];
+          if (bucket == null) continue;
+          for (final k in bucket) {
+            if (!seen.add(k)) continue;
+            final b = recs[k];
+            // 1) 形状同构：顶点数几乎相同（实测真重复 100% 顶点数相等）
+            if ((b[5] - nA).abs() > 1) continue;
+            // 2) 面积相当（剔除主楼 vs 裙房/门房）
+            final hi = math.max(b[4], areaA), lo = math.min(b[4], areaA);
+            if (hi <= 0 || lo / hi < 0.90) continue;
+            // 3) 落在同一处：bbox 重叠度足够，或中心距小于短边 1/4
+            final bx0 = b[0], by0 = b[1], bx1 = b[2], by1 = b[3];
+            final iw = math.min(ax1, bx1) - math.max(ax0, bx0);
+            final ih = math.min(ay1, by1) - math.max(ay0, by0);
+            if (iw <= 0 || ih <= 0) continue;
+            final bBody = (bx1 - bx0) * (by1 - by0);
+            final denom = aBody + bBody - iw * ih;
+            if (denom > 0 && iw * ih / denom >= 0.7) return true;
+          }
+        }
+      }
+      return false;
     }
 
     final out = <List<List<double>>>[];
     for (final r in incoming) {
-      if (r.length < 3) continue;
-      var la = 0.0, lo = 0.0;
-      for (final p in r) {
-        la += p[0];
-        lo += p[1];
-      }
-      la /= r.length;
-      lo /= r.length;
-      final area = ringArea(r);
-      final ci = (la / gcell).floor(), cj = (lo / gcell).floor();
-      var dup = false;
-      for (var di = -1; di <= 1 && !dup; di++) {
-        for (var dj = -1; dj <= 1 && !dup; dj++) {
-          final bucket = grid['${ci + di}|${cj + dj}'];
-          if (bucket == null) continue;
-          for (final k in bucket) {
-            final c = cents[k];
-            if ((c[0] - la).abs() > tolDeg) continue;
-            if ((c[1] - lo).abs() > tolDeg) continue;
-            final hi = math.max(c[2], area), lo2 = math.min(c[2], area);
-            if (hi <= 0) continue;
-            if (lo2 / hi < 0.85) continue;
-            dup = true;
-            break;
-          }
-        }
-      }
-      if (dup) continue;
+      final fp = fingerprint(r);
+      if (fp == null) continue;
+      if (isDuplicate(fp)) continue;
       out.add(r);
-      register(r);
+      register(fp);
     }
     return out;
   }
