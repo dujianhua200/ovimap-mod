@@ -7,7 +7,12 @@
 [![Android 打包](https://github.com/dujianhua200/ovimap/actions/workflows/build-android.yml/badge.svg)](https://github.com/dujianhua200/ovimap/actions/workflows/build-android.yml)
 [![桌面端构建](https://github.com/dujianhua200/ovimap/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/dujianhua200/ovimap/actions/workflows/build-desktop.yml)
 
-**当前版本：v3.9.6**（Windows x64 / macOS Universal / Android）
+**当前版本：v3.48.0**（Windows x64 / macOS Universal / Android）
+
+> **v3.48.0：DXF 出图质量专项** —— 走廊裁剪加密（修「30/100 米导出道路腰斩」）、
+> 建筑避让改按顶点判压路、建筑去重改 bbox 重叠度、图框按内容区居中、
+> 工程专用图框的工程名随名变化、建筑填充纯白。完整说明见
+> [`docs/RELEASE-v3.48.md`](docs/RELEASE-v3.48.md)。
 
 > **v3.9.6：符号与文字按通信工程图纸惯例重排**（对照用户提供的真实设计图纸与图例）
 > ① **箱体/人孔文字入框**：分纤盒、接头盒、人孔、手井画**矩形框（随文字自适应），
