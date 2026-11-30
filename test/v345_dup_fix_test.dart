@@ -218,8 +218,14 @@ void main() {
       expect(iouOf(0.176), greaterThan(0.7), reason: '偏 17.6% 仍算重复');
       expect(iouOf(0.25), lessThan(0.7), reason: '偏 25% 起算相邻建筑');
       // 相邻建筑用例里用的是 0.00003/0.00024 = 0.125 与 0.00003/0.00020 = 0.15
-      expect(math.min(iouOf(0.125), iouOf(0.15)), lessThan(0.7),
+      // 注意这是**二维**错位：交集 = (1-0.125)×(1-0.15)，IoU 约 0.59。
+      // 旧断言误用一维公式取 min（0.739），与二维实际值不符（v3.49 修正）。
+      final inter2d = (1 - 0.125) * (1 - 0.15);
+      final iou2d = inter2d / (2 - inter2d);
+      expect(iou2d, lessThan(0.7),
           reason: '3m 间距的用例必须落在阈值外，否则会误删邻居');
+      expect(math.min(iouOf(0.125), iouOf(0.15)), greaterThan(iou2d),
+          reason: '一维 IoU 恒大于二维 IoU（单轴错位重叠更多）');
     });
   });
 }

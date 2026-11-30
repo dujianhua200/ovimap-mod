@@ -107,7 +107,7 @@ void main() {
       expect(out.length, 1);
       final l = _len(_ptsOf(out));
       final src = _len(dense);
-      expect((l - src).abs() < 1.0,
+      expect((l - src).abs() < 1.0, isTrue,
           reason: '全在带内的路不应被加密改变长度（源=${src}m，输出=${l}m）');
     });
   });

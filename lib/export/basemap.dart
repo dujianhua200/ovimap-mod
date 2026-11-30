@@ -516,6 +516,38 @@ class BasemapFetcher {
     return false;
   }
 
+  /// 道路**全段重叠率**去重（v3.49，密集区双源重复修复）。
+  ///
+  /// [_hasCoincident] 只比整条路的首末端点：两源分段方式不同时
+  /// （OSM 按路口切段、内置串成长链），短段压在长路中段、长链压过
+  /// 多条短段，端点永远对不上，密集区同一条路必然画两遍。
+  ///
+  /// 本判据改按**长度加权采样**：候选路每 ~15m 采一个点，点落在
+  /// 已收路网任一线段 12m 内且方向一致（|cos| ≥ 0.85）记为重叠；
+  /// 重叠长度占候选总长 ≥ 70% 即判重复（网络优先，丢内置那条）。
+  /// 已收路网按**全部线段**建网格（不是只登记端点），所以分段
+  /// 不一致、部分重叠都能命中；平行辅路方向虽一致但距离通常
+  /// >12m，或只有一小段贴近，重叠率达不到 70%，不会误删。
+  static bool roadMostlyOverlapsFor(
+    List<RoadPoly> existing,
+    RoadPoly candidate, {
+    double tolM = 12.0,
+    double threshold = 0.70,
+  }) {
+    if (existing.isEmpty || candidate.pts.length < 2) return false;
+    final grid = _RoadSegGrid(
+      cosLat: _cosLatOf(candidate.pts.first[0]),
+      tolM: tolM,
+    );
+    for (final r in existing) {
+      grid.register(r);
+    }
+    return grid.overlapFraction(candidate) >= threshold;
+  }
+
+  static double _cosLatOf(double lat) =>
+      math.cos(lat * math.pi / 180).abs().clamp(0.05, 1.0);
+
   /// 内置建筑并入前的几何去重（v3.45）。
   ///
   /// 背景：v3.39 起图幅模式恒并入内置底图，而 OSM 与高德两套建筑数据对
@@ -603,19 +635,40 @@ class BasemapFetcher {
           for (final k in bucket) {
             if (!seen.add(k)) continue;
             final b = recs[k];
-            // 1) 形状同构：顶点数几乎相同（实测真重复 100% 顶点数相等）
-            if ((b[5] - nA).abs() > 1) continue;
-            // 2) 面积相当（剔除主楼 vs 裙房/门房）
-            final hi = math.max(b[4], areaA), lo = math.min(b[4], areaA);
-            if (hi <= 0 || lo / hi < 0.90) continue;
-            // 3) 落在同一处：bbox 重叠度足够，或中心距小于短边 1/4
             final bx0 = b[0], by0 = b[1], bx1 = b[2], by1 = b[3];
             final iw = math.min(ax1, bx1) - math.max(ax0, bx0);
             final ih = math.min(ay1, by1) - math.max(ay0, by0);
             if (iw <= 0 || ih <= 0) continue;
             final bBody = (bx1 - bx0) * (by1 - by0);
             final denom = aBody + bBody - iw * ih;
-            if (denom > 0 && iw * ih / denom >= 0.7) return true;
+            if (denom <= 0) continue;
+            final iou = iw * ih / denom;
+            final hi = math.max(b[4], areaA), lo = math.min(b[4], areaA);
+            if (hi <= 0) continue;
+            final areaRatio = lo / hi;
+            final vDiff = (b[5] - nA).abs();
+            // 路径一（同精度，v3.45 原判据）：顶点数几乎相同 +
+            // 面积相当 + bbox IoU ≥0.7。实测同源真重复顶点数差
+            // 全部为 0，这条最硬，不能放松（会误删 3m 外邻楼）。
+            if (vDiff <= 1 && areaRatio >= 0.90 && iou >= 0.7) {
+              return true;
+            }
+            // 路径二（跨精度，v3.49）：网络精细轮廓（8~12 点）与
+            // 内置粗矩形（4~5 点）画同一栋楼时，顶点数差必然 >1，
+            // 路径一永远命中不了——这正是密集区"两套轮廓叠着画"
+            // 的漏判口。跨精度时改看：面积比 ≥0.50（粗矩形面积
+            // 与精细轮廓面积本就差一截，不能再卡 0.90）+ bbox
+            // IoU ≥0.50 + 一方 bbox 中心落在另一方 bbox 内。
+            // 只在 vDiff > 1 时启用，同精度邻楼（vDiff ≤1）仍走
+            // 路径一的严判据，不受影响；联排邻楼 bbox IoU 低，
+            // 也不会被这条误伤。
+            if (vDiff > 1 && areaRatio >= 0.50 && iou >= 0.50) {
+              final aCx = (ax0 + ax1) / 2, aCy = (ay0 + ay1) / 2;
+              final bCx = (bx0 + bx1) / 2, bCy = (by0 + by1) / 2;
+              final aInB = aCx >= bx0 && aCx <= bx1 && aCy >= by0 && aCy <= by1;
+              final bInA = bCx >= ax0 && bCx <= ax1 && bCy >= ay0 && bCy <= ay1;
+              if (aInB || bInA) return true;
+            }
           }
         }
       }
@@ -767,6 +820,81 @@ class BasemapFetcher {
     double radiusM = 30.0,
   }) =>
       _suppressBundledNearNet(existing, incoming, radiusM: radiusM);
+
+  /// 密集格抑制（v3.49）：网络建筑已经成片的格子，不再补内置粗矩形。
+  ///
+  /// [_suppressBundledNearNet] 的 30m 质心半径只能清掉"贴着网络
+  /// 建筑"的内置环；密集区里网络建筑之间留下的空隙仍会被内置
+  /// 4 点矩形填满，两套精度交错铺满同一片场地，图面就是用户说的
+  /// "密集区处理得和垃圾一样"。商业地形图的做法是"一片区域只出
+  /// 一套建筑"：这里按 [cellM] 米网格计数，某格里已有 ≥
+  /// [minNetPerCell] 栋网络建筑，说明该格网络覆盖已经成片，
+  /// 该格的内置环整格丢弃；网络稀疏的格子不受影响，内置仍补白。
+  ///
+  /// 只在 fetchFor 并入内置时串联在邻域抑制之后，不改变
+  /// [_suppressBundledNearNet] 本身的半径语义（v3.47 测试锁定）。
+  static List<List<List<double>>> _suppressBundledInDenseCells(
+    List<BuildingPoly> existing,
+    List<List<List<double>>> incoming, {
+    double cellM = 100.0,
+    int minNetPerCell = 3,
+  }) {
+    if (existing.isEmpty || incoming.isEmpty) return incoming;
+    var cosLat = math.cos(32.13 * math.pi / 180).abs();
+    for (final b in existing) {
+      final o = b.outer;
+      if (o.isEmpty) continue;
+      cosLat = _cosLatOf(o.first[0]);
+      break;
+    }
+    const mPerDegLat = 110540.0;
+    final mPerDegLon = 111320.0 * cosLat;
+    final cellLat = cellM / mPerDegLat;
+    final cellLon = cellM / mPerDegLon;
+    String gk(double lat, double lon) =>
+        '${(lat / cellLat).floor()}|${(lon / cellLon).floor()}';
+
+    // 用 bbox 中心而不是顶点平均：闭合环首点重复会让平均值偏向
+    // 起点角，bbox 中心与环的记录方式无关，格归属更稳定。
+    List<double>? centroid(List<List<double>> ring) {
+      if (ring.length < 3) return null;
+      var la0 = double.infinity, lo0 = double.infinity;
+      var la1 = -double.infinity, lo1 = -double.infinity;
+      for (final p in ring) {
+        if (p[0] < la0) la0 = p[0];
+        if (p[0] > la1) la1 = p[0];
+        if (p[1] < lo0) lo0 = p[1];
+        if (p[1] > lo1) lo1 = p[1];
+      }
+      return [(la0 + la1) / 2, (lo0 + lo1) / 2];
+    }
+
+    final counts = <String, int>{};
+    for (final b in existing) {
+      final c = centroid(b.outer);
+      if (c == null) continue;
+      counts[gk(c[0], c[1])] = (counts[gk(c[0], c[1])] ?? 0) + 1;
+    }
+    if (counts.isEmpty) return incoming;
+    final out = <List<List<double>>>[];
+    for (final r in incoming) {
+      final c = centroid(r);
+      if (c == null) continue;
+      if ((counts[gk(c[0], c[1])] ?? 0) >= minNetPerCell) continue;
+      out.add(r);
+    }
+    return out;
+  }
+
+  /// 测试/诊断入口：密集格抑制（与 [suppressBundledNearNetFor] 同一约定）。
+  static List<List<List<double>>> suppressBundledInDenseCellsFor(
+    List<BuildingPoly> existing,
+    List<List<List<double>>> incoming, {
+    double cellM = 100.0,
+    int minNetPerCell = 3,
+  }) =>
+      _suppressBundledInDenseCells(existing, incoming,
+          cellM: cellM, minNetPerCell: minNetPerCell);
 
   /// 给数据来源打标记（`+内置`），并避免重复叠加同一个后缀。
   static String _srcTag(String base, String tag) =>
@@ -1337,8 +1465,18 @@ class BasemapFetcher {
                 }
               }
 
+              // v3.49：端点判据之外再加**全段重叠率**判据。端点判据
+              // 只能挡住"两端都对得上"的重复；密集区分段不一致时
+              // （短段压长路中段、长链压多条短段）端点永远对不上，
+              // 同一条路必然画两遍。重叠率按全部线段采样，见
+              // [roadMostlyOverlapsFor]。
+              final segGrid = _RoadSegGrid(
+                cosLat: _cosLatOf((bbox[0] + bbox[2]) / 2),
+              );
+
               for (final r in roadsOut) {
                 register(r);
+                segGrid.register(r);
               }
               for (final r in br) {
                 final rp = RoadPoly(
@@ -1349,8 +1487,10 @@ class BasemapFetcher {
                 if (rp.pts.length < 2) continue;
                 if (!seen.add(_roadKey(rp))) continue;
                 if (_hasCoincident(near, gk, rp)) continue;
+                if (segGrid.overlapFraction(rp) >= 0.70) continue;
                 merged.add(rp);
                 register(rp);
+                segGrid.register(rp);
               }
               roadsOut = merged;
               roadsReport = DatasetReport(
@@ -1374,9 +1514,15 @@ class BasemapFetcher {
             final deduped = rings.isEmpty
                 ? const <List<List<double>>>[]
                 : _dedupeBuildingRings(buildingsOut, rings);
+            // v3.49：邻域抑制之后再做密集格抑制——网络建筑已成片
+            // 的 100m 格整格不再补内置粗矩形，避免密集区两套精度
+            // 交错铺满。稀疏格不受影响，内置仍补白。
             final kept = deduped.isEmpty
                 ? deduped
-                : _suppressBundledNearNet(buildingsOut, deduped);
+                : _suppressBundledInDenseCells(
+                    buildingsOut,
+                    _suppressBundledNearNet(buildingsOut, deduped),
+                  );
             if (kept.isNotEmpty) {
               buildingsOut = [
                 ...buildingsOut,
@@ -1631,5 +1777,129 @@ bool _inBbox(double lat, double lon, List<double> bbox) =>
             math.sin(dLon / 2) *
             math.sin(dLon / 2);
     return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  }
+}
+
+/// 已收路网的线段网格（v3.49）：按全部线段登记，供全段重叠率查询。
+///
+/// 格边长 0.002°（纬向约 221m、32°N 经向约 188m）；线段登记时按
+/// bbox 外扩 [tolM] 覆盖的格逐格登记，查询时只看采样点所在格即可
+/// 保证 tolM 内的线段都在桶里。超长线段先切成约 200m 的子段再登记，
+/// 避免一条长段铺满上万格。
+class _RoadSegGrid {
+  _RoadSegGrid({required this.cosLat, this.tolM = 12.0});
+
+  final double cosLat;
+  final double tolM;
+
+  static const double _cellDeg = 0.002;
+  static const double _mPerDegLat = 110540.0;
+  double get _mPerDegLon => 111320.0 * cosLat;
+
+  // 线段记录：[lat1, lon1, lat2, lon2]
+  final Map<String, List<List<double>>> _grid = {};
+
+  String _gk(int i, int j) => '$i|$j';
+
+  double _distM(double la1, double lo1, double la2, double lo2) {
+    final dy = (la2 - la1) * _mPerDegLat;
+    final dx = (lo2 - lo1) * _mPerDegLon;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  void register(RoadPoly r) {
+    for (var k = 1; k < r.pts.length; k++) {
+      _registerSeg(r.pts[k - 1], r.pts[k]);
+    }
+  }
+
+  void _registerSeg(List<double> a, List<double> b) {
+    final lenM = _distM(a[0], a[1], b[0], b[1]);
+    if (lenM > 400) {
+      final n = (lenM / 200).ceil();
+      for (var s = 0; s < n; s++) {
+        final t0 = s / n, t1 = (s + 1) / n;
+        _registerSeg(
+          [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0],
+          [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1],
+        );
+      }
+      return;
+    }
+    final dLat = tolM / _mPerDegLat;
+    final dLon = tolM / _mPerDegLon;
+    final la0 = math.min(a[0], b[0]) - dLat;
+    final la1 = math.max(a[0], b[0]) + dLat;
+    final lo0 = math.min(a[1], b[1]) - dLon;
+    final lo1 = math.max(a[1], b[1]) + dLon;
+    final i0 = (la0 / _cellDeg).floor(), i1 = (la1 / _cellDeg).floor();
+    final j0 = (lo0 / _cellDeg).floor(), j1 = (lo1 / _cellDeg).floor();
+    final seg = [a[0], a[1], b[0], b[1]];
+    for (var i = i0; i <= i1; i++) {
+      for (var j = j0; j <= j1; j++) {
+        (_grid[_gk(i, j)] ??= <List<double>>[]).add(seg);
+      }
+    }
+  }
+
+  /// 候选路被已收路网覆盖的长度比例（0~1，长度加权）。
+  double overlapFraction(RoadPoly r) {
+    var total = 0.0;
+    var hit = 0.0;
+    for (var k = 1; k < r.pts.length; k++) {
+      final a = r.pts[k - 1], b = r.pts[k];
+      final segLen = _distM(a[0], a[1], b[0], b[1]);
+      if (segLen < 0.5) continue;
+      // 候选段方向（米制单位向量）
+      final cdx = (b[1] - a[1]) * _mPerDegLon;
+      final cdy = (b[0] - a[0]) * _mPerDegLat;
+      final cl = math.sqrt(cdx * cdx + cdy * cdy);
+      if (cl < 1e-9) continue;
+      final ux = cdx / cl, uy = cdy / cl;
+      final n = math.max(2, (segLen / 15).ceil());
+      final w = segLen / n;
+      for (var s = 0; s < n; s++) {
+        final t = (s + 0.5) / n;
+        final la = a[0] + (b[0] - a[0]) * t;
+        final lo = a[1] + (b[1] - a[1]) * t;
+        total += w;
+        if (_nearSeg(la, lo, ux, uy)) hit += w;
+      }
+    }
+    return total <= 0 ? 0 : hit / total;
+  }
+
+  bool _nearSeg(double lat, double lon, double ux, double uy) {
+    final bucket =
+        _grid[_gk((lat / _cellDeg).floor(), (lon / _cellDeg).floor())];
+    if (bucket == null) return false;
+    // 采样点转米制（相对原点任意，差值才有意义）
+    final px = lon * _mPerDegLon;
+    final py = lat * _mPerDegLat;
+    for (final sg in bucket) {
+      final ax = sg[1] * _mPerDegLon, ay = sg[0] * _mPerDegLat;
+      final bx = sg[3] * _mPerDegLon, by = sg[2] * _mPerDegLat;
+      final dx = bx - ax, dy = by - ay;
+      final l2 = dx * dx + dy * dy;
+      double d;
+      double ex = 0, ey = 0;
+      if (l2 < 1e-12) {
+        d = math.sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay));
+      } else {
+        var t = ((px - ax) * dx + (py - ay) * dy) / l2;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        final qx = ax + dx * t, qy = ay + dy * t;
+        d = math.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy));
+        final l = math.sqrt(l2);
+        ex = dx / l;
+        ey = dy / l;
+      }
+      if (d > tolM) continue;
+      if (l2 < 1e-12) return true; // 退化点段：距离命中即算
+      final cos = (ux * ex + uy * ey).abs();
+      if (cos >= 0.85) return true;
+    }
+    return false;
   }
 }
