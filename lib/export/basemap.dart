@@ -20,6 +20,32 @@ enum PlaceLevel { city, suburb, neighbourhood, town, village, hamlet, residentia
 /// 数据集抓取状态（失败三态）。
 enum FetchState { ok, cached, failed }
 
+/// 建筑轮廓图源（v3.50，用户开关）。
+///
+/// 底图建筑有两个来源，精度与覆盖完全不同，混在一起就是密集区
+/// "两套轮廓叠着画"的根源。让用户自己选：
+///  · [auto]        自动合并：网络精细轮廓优先，内置粗矩形只补白
+///                  （去重 + 邻域抑制 + 密集格抑制，默认，旧行为）；
+///  · [networkOnly] 只用网络（Overpass/OSM 精细轮廓）：图面最干净、
+///                  与道路同源不打架，但 OSM 建筑覆盖低的区域会稀疏；
+///  · [bundledOnly] 只用内置离线包（粗矩形）：覆盖最全、无网可用，
+///                  但轮廓是 AI 提取的矩形，精度低一档。
+/// 只影响建筑，道路/地名仍按自动合并走。内置不可用（超出覆盖
+/// 范围或资源缺失）时 [bundledOnly] 回落网络，避免整图无建筑。
+enum BuildingSource {
+  auto,
+  networkOnly,
+  bundledOnly;
+
+  /// 持久化名 → 枚举；未知/空回落 [auto]（旧版本无此设置时行为不变）。
+  static BuildingSource fromName(String? name) {
+    for (final v in values) {
+      if (v.name == name) return v;
+    }
+    return BuildingSource.auto;
+  }
+}
+
 /// 道路要素：`pts = [[lat, lon], ...]`（WGS84）。
 class RoadPoly {
   final List<List<double>> pts;
@@ -896,6 +922,160 @@ class BasemapFetcher {
       _suppressBundledInDenseCells(existing, incoming,
           cellM: cellM, minNetPerCell: minNetPerCell);
 
+  /// 环的实地面积（㎡，局部平面近似）。
+  static double ringAreaM2For(List<List<double>> ring) {
+    if (ring.length < 3) return 0;
+    final cosLat = _cosLatOf(ring.first[0]);
+    var sum = 0.0;
+    for (var i = 0; i < ring.length; i++) {
+      final a = ring[i];
+      final b = ring[(i + 1) % ring.length];
+      sum += (a[1] * 111320.0 * cosLat) * (b[0] * 110540.0) -
+          (b[1] * 111320.0 * cosLat) * (a[0] * 110540.0);
+    }
+    return sum.abs() / 2.0;
+  }
+
+  /// 射线法点是否在环内（[pt] = [lat, lon]）。
+  static bool _pointInRing(List<double> pt, List<List<double>> ring) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final xi = ring[i][1], yi = ring[i][0];
+      final xj = ring[j][1], yj = ring[j][0];
+      final intersect = ((yi > pt[0]) != (yj > pt[0])) &&
+          (pt[1] < (xj - xi) * (pt[0] - yi) / ((yj - yi) + 1e-15) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  /// 道路**中心线**穿入建筑环内部的总长（米，采样近似）。
+  ///
+  /// 与 DXF 阶段 `_pushBuildingOffRoads` 分工不同：那边处理"建筑
+  /// 贴着路边、边线蹭进建筑"的贴边问题（推开即可）；这里判的是
+  /// "路直接从建筑中间穿过去"——跨源位置对不齐时内置粗矩形会
+  /// 压在路上，推开救不了，只能整栋丢弃（道路为准）。
+  /// 中心线在建筑外、只有边线蹭到建筑时本函数返回 0，不误伤
+  /// 正常临街建筑。
+  static double roadInsideBuildingMFor(
+    List<List<double>> ring,
+    List<RoadPoly> roads,
+  ) {
+    if (ring.length < 3 || roads.isEmpty) return 0;
+    var la0 = double.infinity, lo0 = double.infinity;
+    var la1 = -double.infinity, lo1 = -double.infinity;
+    for (final p in ring) {
+      if (p[0] < la0) la0 = p[0];
+      if (p[0] > la1) la1 = p[0];
+      if (p[1] < lo0) lo0 = p[1];
+      if (p[1] > lo1) lo1 = p[1];
+    }
+    final cosLat = _cosLatOf((la0 + la1) / 2);
+    const mPerDegLat = 110540.0;
+    final mPerDegLon = 111320.0 * cosLat;
+    const stepM = 2.0; // 采样步长（米）
+    var insideM = 0.0;
+    for (final r in roads) {
+      final pts = r.pts;
+      for (var k = 1; k < pts.length; k++) {
+        final a = pts[k - 1], b = pts[k];
+        // 段 bbox 与建筑 bbox 不交 → 跳过（绝大多数段在这里被滤掉）
+        if (math.max(a[0], b[0]) < la0 || math.min(a[0], b[0]) > la1) continue;
+        if (math.max(a[1], b[1]) < lo0 || math.min(a[1], b[1]) > lo1) continue;
+        final segM = math.sqrt(math.pow((b[0] - a[0]) * mPerDegLat, 2) +
+            math.pow((b[1] - a[1]) * mPerDegLon, 2));
+        if (segM < 1e-6) continue;
+        final n = math.max(1, (segM / stepM).ceil());
+        for (var s = 0; s < n; s++) {
+          final t = (s + 0.5) / n;
+          final pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+          if (_pointInRing(pt, ring)) insideM += segM / n;
+        }
+      }
+    }
+    return insideM;
+  }
+
+  /// 内置建筑并入前的最后一道过滤（v3.50）：
+  ///  1. 极小碎片：实地面积 < [minAreaM2]（默认 10㎡）——内置是
+  ///     AI 提取，碎片比网络数据多（网络侧解析时已滤 <6㎡）；
+  ///  2. 被道路中心线穿过：穿入长 > 8m 且 > 建筑 bbox 短边的
+  ///     35%——路从建筑中间穿过去的整栋丢弃；大建筑只被小路
+  ///     擦角（穿入短、占比低）的保留。
+  static List<List<List<double>>> filterBundledBuildingsFor(
+    List<List<List<double>>> rings,
+    List<RoadPoly> roads, {
+    double minAreaM2 = 10.0,
+  }) {
+    if (rings.isEmpty) return rings;
+    final out = <List<List<double>>>[];
+    for (final ring in rings) {
+      if (ring.length < 3) continue;
+      if (ringAreaM2For(ring) < minAreaM2) continue;
+      if (roads.isNotEmpty) {
+        final insideM = roadInsideBuildingMFor(ring, roads);
+        if (insideM > 8.0) {
+          var la0 = double.infinity, lo0 = double.infinity;
+          var la1 = -double.infinity, lo1 = -double.infinity;
+          for (final p in ring) {
+            if (p[0] < la0) la0 = p[0];
+            if (p[0] > la1) la1 = p[0];
+            if (p[1] < lo0) lo0 = p[1];
+            if (p[1] > lo1) lo1 = p[1];
+          }
+          final cosLat = _cosLatOf((la0 + la1) / 2);
+          final hM = (la1 - la0) * 110540.0;
+          final wM = (lo1 - lo0) * 111320.0 * cosLat;
+          final shortSide = math.min(hM, wM);
+          if (shortSide > 0 && insideM > 0.35 * shortSide) continue;
+        }
+      }
+      out.add(ring);
+    }
+    return out;
+  }
+
+  /// 按 [BuildingSource] 合并网络建筑与内置建筑环（v3.50）。
+  ///
+  ///  · [BuildingSource.networkOnly]：原样返回 [network]；
+  ///  · [BuildingSource.bundledOnly]：只留内置（内部去重 + 过滤）；
+  ///    内置为空时回落 [network]，避免整图无建筑；
+  ///  · [BuildingSource.auto]：网络优先，内置经去重 → 邻域抑制 →
+  ///    密集格抑制 → 碎片/穿路过滤后补白（v3.45~v3.49 既有管线）。
+  /// [roads] 为合并后的最终路网，供穿路过滤用。
+  static List<BuildingPoly> mergeBundledBuildingsFor({
+    required List<BuildingPoly> network,
+    required List<List<List<double>>> bundledRings,
+    required List<RoadPoly> roads,
+    required BuildingSource source,
+  }) {
+    switch (source) {
+      case BuildingSource.networkOnly:
+        return network;
+      case BuildingSource.bundledOnly:
+        if (bundledRings.isEmpty) return network;
+        final deduped = _dedupeBuildingRings(const [], bundledRings);
+        final kept = filterBundledBuildingsFor(deduped, roads);
+        if (kept.isEmpty) return network;
+        return [for (final ring in kept) BuildingPoly([ring], '')];
+      case BuildingSource.auto:
+        if (bundledRings.isEmpty) return network;
+        final deduped = _dedupeBuildingRings(network, bundledRings);
+        final suppressed = deduped.isEmpty
+            ? deduped
+            : _suppressBundledInDenseCells(
+                network,
+                _suppressBundledNearNet(network, deduped),
+              );
+        final kept = filterBundledBuildingsFor(suppressed, roads);
+        if (kept.isEmpty) return network;
+        return [
+          ...network,
+          for (final ring in kept) BuildingPoly([ring], ''),
+        ];
+    }
+  }
+
   /// 给数据来源打标记（`+内置`），并避免重复叠加同一个后缀。
   static String _srcTag(String base, String tag) =>
       base.contains(tag) ? base : '$base$tag';
@@ -1249,6 +1429,11 @@ class BasemapFetcher {
     bool refresh = false,
     bool includeExtras = true, // 电力线 / 水系（导出面板可关）
     BasemapCache? cache,
+
+    /// 建筑轮廓图源（v3.50）：默认自动合并（旧行为）。
+    /// 只影响建筑的合并口径，不影响抓取/缓存（同一份网络数据
+    /// 按所选口径合并），切换后无需刷新缓存即可生效。
+    BuildingSource buildingSource = BuildingSource.auto,
   }) async {
     if (labels.isEmpty && bboxOverride == null) return BasemapData.empty();
     final bbox = bboxOverride ?? boundsOf(labels, rangeM);
@@ -1426,7 +1611,13 @@ class BasemapFetcher {
       // （走廊只要贴着线路那几十条，补 7000 条反而画乱）。
       final frameMode = bboxOverride != null;
       final needRoads = frameMode || roadsOut.length < minRoads;
-      final needBld = frameMode || buildingsOut.length < minBuildings;
+      // 建筑图源开关（v3.50）：只用网络时永不并入内置；只用内置时
+      // 恒并入（哪怕网络已经抓够）；自动沿用原门槛/图幅口径。
+      final needBld = switch (buildingSource) {
+        BuildingSource.networkOnly => false,
+        BuildingSource.bundledOnly => true,
+        BuildingSource.auto => frameMode || buildingsOut.length < minBuildings,
+      };
       final needPlaces = frameMode || placesOut.length < minPlaces;
       if ((needRoads || needBld || needPlaces) &&
           BundledBasemap.covers(
@@ -1502,38 +1693,27 @@ class BasemapFetcher {
           }
           if (needBld && bundled.buildingsLoaded) {
             final rings = bundled.buildingsIn(bbox[1], bbox[0], bbox[3], bbox[2]);
-            // v3.45：**并入前必须去重**。图幅模式下 needBld 恒为 true，
-            // 网络抓的与内置的两套建筑数据会把同一栋楼画成双轮廓
-            // （实测用户 DXF 里 122 栋有 84 栋是重复对）。
-            // v3.47：**先按几何去重，再做邻域抑制**。
-            //
-            // 去重解决"同一栋楼画两遍"；抑制解决"同一片场地里两套精度
-            // 完全不同的库并存"（用户原话"2 个矢量程度不一样，看着是
-            // 没重复，实际上是一个地方"）。网络数据已经覆盖到的位置
-            // 不再补内置的低精度 4 点矩形，一个图幅只出一套权威轮廓。
-            final deduped = rings.isEmpty
-                ? const <List<List<double>>>[]
-                : _dedupeBuildingRings(buildingsOut, rings);
-            // v3.49：邻域抑制之后再做密集格抑制——网络建筑已成片
-            // 的 100m 格整格不再补内置粗矩形，避免密集区两套精度
-            // 交错铺满。稀疏格不受影响，内置仍补白。
-            final kept = deduped.isEmpty
-                ? deduped
-                : _suppressBundledInDenseCells(
-                    buildingsOut,
-                    _suppressBundledNearNet(buildingsOut, deduped),
-                  );
-            if (kept.isNotEmpty) {
-              buildingsOut = [
-                ...buildingsOut,
-                // **建筑名留空**：兜底数据没有建筑名，写占位文字会在图上
-                // 出现满屏"内置兜底"（用户反馈"全是乱码"）。
-                // 空名 = 只画轮廓，不写文字。
-                for (final ring in kept) BuildingPoly([ring], '')
-              ];
+            // 建筑合并管线（v3.45 去重 → v3.47 邻域抑制 → v3.49
+            // 密集格抑制 → v3.50 碎片/穿路过滤）与图源开关统一收
+            // 在 [mergeBundledBuildingsFor] 里，口径见其文档。
+            // **建筑名留空**：兜底数据没有建筑名，写占位文字会在
+            // 图上出现满屏"内置兜底"（用户反馈"全是乱码"）。
+            final netBefore = buildingsOut;
+            buildingsOut = mergeBundledBuildingsFor(
+              network: buildingsOut,
+              bundledRings: rings,
+              roads: roadsOut,
+              source: buildingSource,
+            );
+            // mergeBundledBuildingsFor 未实际合并/替换时原样返回
+            // 网络列表（同一对象）；换了数据才更新报告来源与计数。
+            if (!identical(buildingsOut, netBefore)) {
               bldReport = DatasetReport(
                 FetchState.ok,
-                source: _srcTag(bldReport.source, '+内置'),
+                // 只用内置时来源写「内置」，自动合并写「+内置」。
+                source: buildingSource == BuildingSource.bundledOnly
+                    ? '内置'
+                    : _srcTag(bldReport.source, '+内置'),
                 count: buildingsOut.length,
               );
             }

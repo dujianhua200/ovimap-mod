@@ -1029,6 +1029,9 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
       : DxfVersion.r12;
   var layerRoads = opt('dxfLayerRoads', true);
   var layerBldOutline = opt('dxfLayerBldOutline', true);
+  // 建筑轮廓图源（v3.50）：自动合并（默认）/ 只用网络 / 只用内置
+  var buildingSource =
+      BuildingSource.fromName(prefs.getString('dxfBuildingSource'));
   var layerBldFill = opt('dxfLayerBldFill', false); // 建筑填充默认关
   var minorRoadNames = opt('dxfMinorRoadNames', false); // 小路也标路名默认关
   var layerPlaces = opt('dxfLayerPlaces', true);
@@ -1142,6 +1145,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
         useTdt: tdtFallback,
         convertGcj: convertGcj,
         refresh: refresh,
+        buildingSource: buildingSource,
       );
       probeReport = data.report;
     } catch (e) {
@@ -1579,6 +1583,64 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                 (v) => setSt(() => layerRoads = v)),
             subOption('建筑轮廓', layerBldOutline,
                 (v) => setSt(() => layerBldOutline = v)),
+            if (layerBldOutline) ...[
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 16, top: 2, bottom: 2),
+                  child: Text('建筑轮廓图源',
+                      style: TextStyle(color: kTextSub, fontSize: 11)),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 16, bottom: 2),
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('自动合并（推荐）',
+                            style: TextStyle(fontSize: 12)),
+                        selected: buildingSource == BuildingSource.auto,
+                        onSelected: (_) =>
+                            setSt(() => buildingSource = BuildingSource.auto),
+                      ),
+                      ChoiceChip(
+                        label: const Text('只用网络精细',
+                            style: TextStyle(fontSize: 12)),
+                        selected: buildingSource == BuildingSource.networkOnly,
+                        onSelected: (_) => setSt(
+                            () => buildingSource = BuildingSource.networkOnly),
+                      ),
+                      ChoiceChip(
+                        label: const Text('只用内置离线',
+                            style: TextStyle(fontSize: 12)),
+                        selected: buildingSource == BuildingSource.bundledOnly,
+                        onSelected: (_) => setSt(
+                            () => buildingSource = BuildingSource.bundledOnly),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 16, bottom: 4),
+                  child: Text(
+                      switch (buildingSource) {
+                        BuildingSource.auto =>
+                          '网络精细轮廓优先，内置粗矩形只补空白处（已去重）',
+                        BuildingSource.networkOnly =>
+                          '只画联网抓到的精细轮廓，与道路同源；覆盖低的区域建筑会少',
+                        BuildingSource.bundledOnly =>
+                          '只画离线包里的粗矩形，覆盖最全、无网可用；超出信阳覆盖时自动回落网络',
+                      },
+                      style: const TextStyle(color: kTextSub, fontSize: 10.5)),
+                ),
+              ),
+            ],
             subOption('建筑填充（默认关，R2000=HATCH / R12=SOLID）', layerBldFill,
                 (v) => setSt(() => layerBldFill = v)),
             subOption('小路也标路名（service/other，默认关）', minorRoadNames,
@@ -1749,6 +1811,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
             'dxfVersion', version == DxfVersion.r12 ? 'r12' : 'r2000');
         prefs.setBool('dxfLayerRoads', layerRoads);
         prefs.setBool('dxfLayerBldOutline', layerBldOutline);
+        prefs.setString('dxfBuildingSource', buildingSource.name);
         prefs.setBool('dxfLayerBldFill', layerBldFill);
         prefs.setBool('dxfMinorRoadNames', minorRoadNames);
         prefs.setBool('dxfLayerPlaces', layerPlaces);
@@ -1794,6 +1857,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                 : BasemapCoverage.corridor,
             layerRoads: layerRoads,
             layerBuildingOutline: layerBldOutline,
+            buildingSource: buildingSource,
             buildingFill: layerBldFill,
             showMinorRoadNames: minorRoadNames,
             layerPlaces: layerPlaces,

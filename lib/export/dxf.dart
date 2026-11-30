@@ -356,6 +356,10 @@ class DxfExporter {
     String overpassEndpoints = '', // 自定义 Overpass 端点（优先于内置；空=用内置）
     bool convertGcj = true, // 高德/天地图检索 POI 为 GCJ-02，默认纠偏为 WGS84
     bool refreshBasemap = false, // 刷新底图（忽略缓存重新抓取）
+
+    /// 建筑轮廓图源（v3.50）：自动合并（默认）/ 只用网络 / 只用内置。
+    /// 注入底图（[basemap]/[localBasemap]）时不生效——注入即已定源。
+    BuildingSource buildingSource = BuildingSource.auto,
     BasemapData? basemap, // 已取好的底图（测试注入 / 复用）
     BasemapData? localBasemap, // 导入的本地开源矢量底图（离线优先）
     int localBasemapFeatureCap =
@@ -664,6 +668,7 @@ class DxfExporter {
           useTdt: placesTdtFallback,
           convertGcj: convertGcj,
           refresh: refreshBasemap,
+          buildingSource: buildingSource,
         );
         
         // 网络抓取走的是外包矩形；走廊口径再按沿线路缓冲收一次。
