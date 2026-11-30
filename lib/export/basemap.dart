@@ -900,8 +900,12 @@ class BasemapFetcher {
   static List<ExtraPoly> cropExtrasToRoute(
       List<ExtraPoly> items, List<MapLabel> labels, double rangeM) {
     bool inside(double la, double lo) => distToRouteM(labels, la, lo) <= rangeM;
+    // v3.48：与道路同口径，先加密再判顶点（电力/水系同样是稀疏长直段）。
+    final step = math.max(2.0, rangeM * 0.35);
     final out = <ExtraPoly>[];
-    for (final e in items) {
+    for (final e0 in items) {
+      final e = ExtraPoly(
+          _densifyPath(e0.pts, step), e0.kind, e0.name);
       var cur = <List<double>>[];
       for (var i = 0; i < e.pts.length; i++) {
         final p = e.pts[i];
@@ -927,8 +931,10 @@ class BasemapFetcher {
   static List<ExtraPoly> cropExtrasToBbox(
       List<ExtraPoly> items, List<double> bbox) {
     bool inside(double la, double lo) => _inBbox(la, lo, bbox);
+    // v3.48：同 cropExtrasToRoute，先按 25 米加密再判顶点。
     final out = <ExtraPoly>[];
-    for (final e in items) {
+    for (final e0 in items) {
+      final e = ExtraPoly(_densifyPath(e0.pts, 25.0), e0.kind, e0.name);
       var cur = <List<double>>[];
       for (var i = 0; i < e.pts.length; i++) {
         final p = e.pts[i];
@@ -950,12 +956,57 @@ class BasemapFetcher {
     return out;
   }
 
+  /// 按 [stepM] 米把折线打断，返回加密后的点列（端点保持原样）。
+  ///
+  /// 只服务于裁剪判据：加密越密，缓冲带边界处的"顶点级 inside"就越接近
+  /// 真实的"这一段与带是否有交集"。
+  static List<List<double>> _densifyPath(List<List<double>> pts, double stepM) {
+    if (pts.length < 2 || stepM <= 0) return pts;
+    const mPerDegLat = 110540.0;
+    final mPerDegLon = 111320.0 *
+        math.cos(pts.first[0] * math.pi / 180).abs().clamp(0.05, 1.0);
+    final out = <List<double>>[
+      [pts.first[0], pts.first[1]]
+    ];
+    for (var i = 1; i < pts.length; i++) {
+      final a = pts[i - 1], b = pts[i];
+      final dy = (b[0] - a[0]) * mPerDegLat;
+      final dx = (b[1] - a[1]) * mPerDegLon;
+      final len = math.sqrt(dx * dx + dy * dy);
+      var k = (len / stepM).ceil();
+      if (k < 1) k = 1;
+      if (k > 400) k = 400;
+      for (var j = 1; j <= k; j++) {
+        final s = j / k;
+        out.add([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]);
+      }
+    }
+    return out;
+  }
+
   /// 道路按**到线路的距离**裁剪（缓冲带），保留落到带内的连续段，边界插值收口。
+  ///
+  /// ## 为什么必须先加密（v3.48）
+  /// 内置路网顶点极稀疏：实测 98989.dxf 那张图对应的区域有 2560 条路，
+  /// 点数 `p50` 只有 9 个，大量是 **2 点直线段**。旧实现只判**折线顶点**
+  /// 是否在带内，于是一条 300 米直路的两个端点都落在 30 米缓冲带外时，
+  /// **整条路直接消失** —— 哪怕它的中段正好横穿带内。
+  ///
+  /// 实测（该区域唯一 rid 2560 条、总长 1,127,537 米，线路取图里 GanLu 44 点）：
+  ///  · 走廊 30m：旧实现只留 **8 条 / 932m**，按段细分后应有 **21 条 / 2046m**
+  ///    （丢 62% 条数、54% 长度）；
+  ///  · 走廊 100m：旧实现 38 条 / 5590m，细分后 48 条 / 7393m（丢 21% / 24%）。
+  /// 这就是用户说的"30 米和 100 米导出来还是乱七八糟、道路不像道路"。
+  ///
+  /// 现在先按 [stepM]（默认 `rangeM*0.35`，最少 2 米）把长段打断，再走原来的
+  /// 顶点判据，跨界处仍由 [_clipSegWith] 二分收口。
   static List<RoadPoly> cropRoadsToRoute(
       List<RoadPoly> items, List<MapLabel> labels, double rangeM) {
     bool inside(double la, double lo) => distToRouteM(labels, la, lo) <= rangeM;
+    final step = math.max(2.0, rangeM * 0.35);
     final out = <RoadPoly>[];
-    for (final r in items) {
+    for (final r0 in items) {
+      final r = RoadPoly(_densifyPath(r0.pts, step), r0.grade, r0.name);
       var cur = <List<double>>[];
       for (var i = 0; i < r.pts.length; i++) {
         final p = r.pts[i];
@@ -1001,7 +1052,11 @@ class BasemapFetcher {
 
   static List<RoadPoly> cropRoadsToBbox(List<RoadPoly> items, List<double> bbox) {
     final out = <RoadPoly>[];
-    for (final r in items) {
+    for (final r0 in items) {
+      // v3.48：同 cropRoadsToRoute，先加密再判顶点，否则横穿整个框的
+      // 2 点长段（两端都在框外）会被整段丢掉。这里没有 rangeM，
+      // 取 25 米作为通用步长。
+      final r = RoadPoly(_densifyPath(r0.pts, 25.0), r0.grade, r0.name);
       var cur = <List<double>>[];
       for (var i = 0; i < r.pts.length; i++) {
         final p = r.pts[i];

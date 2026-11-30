@@ -2501,9 +2501,44 @@ class DxfExporter {
   ///  · 两端都在外 → 断开当前段。
   ///
   /// 这样图面上只留下"贴着杆路那一截"，其余全部丢弃。
+  /// 按 [stepM] 米把折线打断（v3.48）。
+  ///
+  /// ## 为什么裁剪前必须加密
+  /// 内置路网顶点极稀疏（实测该区域 2560 条路，点数中位数只有 9，
+  /// 大量是 2 点直线段）。旧实现只判**折线顶点**是否落在缓冲带内，
+  /// 一条 300 米直路的两个端点都在 30 米带外时**整条路直接消失**，
+  /// 哪怕它的中段正好横穿带内 —— 这就是用户说的"30 米和 100 米导出来
+  /// 还是乱七八糟、道路不像道路"。加密后每段长度远小于带宽，
+  /// "顶点级判据"就等价于"段与带是否有交集"。
+  static List<List<double>> _densifyPts(List<List<double>> pts, double stepM) {
+    if (pts.length < 2 || stepM <= 0) return pts;
+    final mPerDegLon = 111320.0 *
+        math.cos(pts.first[0] * math.pi / 180).abs().clamp(0.05, 1.0);
+    final out = <List<double>>[
+      [pts.first[0], pts.first[1]]
+    ];
+    for (var i = 1; i < pts.length; i++) {
+      final a = pts[i - 1], b = pts[i];
+      final dy = (b[0] - a[0]) * 110540.0;
+      final dx = (b[1] - a[1]) * mPerDegLon;
+      final len = math.sqrt(dx * dx + dy * dy);
+      var k = (len / stepM).ceil();
+      if (k < 1) k = 1;
+      if (k > 400) k = 400;
+      for (var j = 1; j <= k; j++) {
+        final s = j / k;
+        out.add([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]);
+      }
+    }
+    return out;
+  }
+
   static List<List<List<double>>> _splitByRouteBuffer(
       List<List<double>> pts, bool Function(double lat, double lon) near) {
     if (pts.length < 2) return const [];
+    // v3.48：先按 25 米加密。缓冲带最窄档是 30 米，25 米步长能保证
+    // 任一段横穿带时至少有一个加密点落进带内，不再整段误丢。
+    final pl = _densifyPts(pts, 25.0);
 
     final out = <List<List<double>>>[];
     var cur = <List<double>>[];
@@ -2533,8 +2568,8 @@ class DxfExporter {
       ];
     }
 
-    for (var i = 1; i < pts.length; i++) {
-      final a = pts[i - 1], b = pts[i];
+    for (var i = 1; i < pl.length; i++) {
+      final a = pl[i - 1], b = pl[i];
       final aIn = near(a[0], a[1]);
       final bIn = near(b[0], b[1]);
 
@@ -3756,64 +3791,69 @@ class DxfExporter {
   /// 推出量超过 6mm 纸面就不动：最宽等级 trunk 半宽 0.90mm，即使 roadWidthScale=3
   /// 也只有 2.7mm，需要推 6mm 以上的情况只可能是数据本身把建筑画在路中央，
   /// 整栋硬挪反而制造更大的错位。
+  /// 把压在路面上的建筑整体推离路面（v3.48 重写）。
+  ///
+  /// ## 旧实现为什么不管用
+  /// 旧版只用**环集合质心**找最近路面带：质心在楼中间，大建筑
+  /// （实测 b42 是 19×36 图纸单位 ≈ 57×108 米）的质心离边线很远，
+  /// 即使外沿整段压在道路上，`need = halfW + margin - d` 也一直是负的，
+  /// 于是**一栋都不推**。
+  ///
+  /// 实测 98989.dxf：68 栋里有 27 栋存在顶点距边线 < 0.5 单位（压路），
+  /// 旧逻辑只覆盖其中 11 栋，**另 16 栋始终压在路上**。
+  ///
+  /// ## 现在的判据
+  /// 逐**顶点**找最近路面带，取"需要推开量"最大的一处作为整体位移：
+  ///  · `need = band.halfW + margin - d`（纸面单位）；
+  ///  · 方向 = 从最近中心线点指向该顶点；
+  ///  · 位移量超过 [maxPush] 就放弃（说明是跨路的大地块，强行平移会更糟）。
   static List<List<List<double>>> _pushBuildingOffRoads(
     List<List<List<double>>> rings,
     _RoadTrim trim,
   ) {
     if (rings.isEmpty || trim.bands.isEmpty) return rings;
 
-    // 建筑质心（图纸坐标）
-    var cx = 0.0, cy = 0.0;
-    var n = 0;
-    for (final ring in rings) {
-      for (final p in ring) {
-        cx += p[0];
-        cy += p[1];
-        n++;
-      }
-    }
-    if (n == 0) return rings;
-    cx /= n;
-    cy /= n;
-
     const margin = 0.3; // 纸面毫米
-    var bestD2 = double.infinity;
+    const maxPush = 4.0; // 超过这个位移量说明不是"贴边"，别硬推
+
+    var bestNeed = 0.0;
     var pushX = 0.0, pushY = 0.0;
 
-    for (final c in trim.grid.near3(cx, cy)) {
-      final band = trim.bands[c[0]];
-      if (band.halfW <= 1e-6) continue;
-      final a = band.pts[c[1]], b = band.pts[c[1] + 1];
-      final dx = b[0] - a[0], dy = b[1] - a[1];
-      final l2 = dx * dx + dy * dy;
-      if (l2 < 1e-12) continue;
-      var t = ((cx - a[0]) * dx + (cy - a[1]) * dy) / l2;
-      if (t < 0) t = 0;
-      if (t > 1) t = 1;
-      final px = a[0] + dx * t, py = a[1] + dy * t;
-      final ddx = cx - px, ddy = cy - py;
-      final d2 = ddx * ddx + ddy * ddy;
-      if (d2 >= bestD2) continue;
-      bestD2 = d2;
-      final d = math.sqrt(d2);
-      final need = band.halfW + margin - d;
-      if (need <= 1e-6) {
-        pushX = 0;
-        pushY = 0;
-      } else if (d > 1e-9) {
-        pushX = ddx / d * need;
-        pushY = ddy / d * need;
-      } else {
-        // 质心正压在中心线上：往上推（任意稳定方向）
-        pushX = 0;
-        pushY = band.halfW + margin;
+    for (final ring in rings) {
+      for (final p in ring) {
+        final vx = p[0], vy = p[1];
+        for (final c in trim.grid.near3(vx, vy)) {
+          final band = trim.bands[c[0]];
+          if (band.halfW <= 1e-6) continue;
+          final a = band.pts[c[1]], b = band.pts[c[1] + 1];
+          final dx = b[0] - a[0], dy = b[1] - a[1];
+          final l2 = dx * dx + dy * dy;
+          if (l2 < 1e-12) continue;
+          var s = ((vx - a[0]) * dx + (vy - a[1]) * dy) / l2;
+          if (s < 0) s = 0;
+          if (s > 1) s = 1;
+          final qx = a[0] + dx * s, qy = a[1] + dy * s;
+          final ddx = vx - qx, ddy = vy - qy;
+          final d = math.sqrt(ddx * ddx + ddy * ddy);
+          final need = band.halfW + margin - d;
+          if (need <= bestNeed) continue;
+          bestNeed = need;
+          if (d > 1e-9) {
+            pushX = ddx / d * need;
+            pushY = ddy / d * need;
+          } else {
+            // 顶点正压在中心线上：沿法向推开
+            final l = math.sqrt(l2);
+            pushX = -dy / l * need;
+            pushY = dx / l * need;
+          }
+        }
       }
     }
 
-    if (bestD2 == double.infinity) return rings;
-    if (pushX.abs() < 1e-9 && pushY.abs() < 1e-9) return rings;
+    if (bestNeed <= 1e-6) return rings;
     final pushLen = math.sqrt(pushX * pushX + pushY * pushY);
-    if (pushLen > 6.0) return rings;
+    if (pushLen > maxPush) return rings;
 
     return [
       for (final ring in rings)
