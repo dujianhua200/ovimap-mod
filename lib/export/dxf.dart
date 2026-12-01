@@ -412,6 +412,10 @@ class DxfExporter {
     /// 建筑轮廓图源（v3.50）：自动合并（默认）/ 只用网络 / 只用内置。
     /// 注入底图（[basemap]/[localBasemap]）时不生效——注入即已定源。
     BuildingSource buildingSource = BuildingSource.auto,
+
+    /// 道路图源（v3.53）：自动合并（默认）/ 只用网络 / 只用内置。
+    /// 注入底图（[basemap]/[localBasemap]）时不生效——注入即已定源。
+    RoadSource roadSource = RoadSource.auto,
     BasemapData? basemap, // 已取好的底图（测试注入 / 复用）
     BasemapData? localBasemap, // 导入的本地开源矢量底图（离线优先）
     int localBasemapFeatureCap =
@@ -721,6 +725,7 @@ class DxfExporter {
           convertGcj: convertGcj,
           refresh: refreshBasemap,
           buildingSource: buildingSource,
+          roadSource: roadSource,
         );
         
         // 网络抓取走的是外包矩形；走廊口径再按沿线路缓冲收一次。
@@ -2150,6 +2155,326 @@ class DxfExporter {
       addSegs(pts, bands[bi].halfW);
     }
     return dropped;
+  }
+
+  /// **近重合边线合并（v3.53，DXF 阶段兜底）**。
+  ///
+  /// basemap 两级去重 + 中心线去重 [_dedupeRoads] 都在"带"
+  /// 层面判重；98989/7777.dxf 实测仍有间距 0.22~2.0 单位的
+  /// 近重合平行边线残留——同一条路双源各画一遍、带层面偏移
+  /// 恰好卡在阈值外时，两条带的内侧边线就贴在一起。边线层
+  /// 再兜一道：边线段与已保留边线段**平行**（|cos| ≥ 0.9）、
+  /// **间距 < 0.5 单位**、**投影重叠 > 50%**（较短段）记为
+  /// 重复段；一条边线 ≥85% 段重复则整条丢弃（口径仿
+  /// [_dedupeRoads] 的整带丢弃，长边优先保留）。正常双边
+  /// 间距 = 2×半宽 ≥ 1.0 单位（最窄 other 级 0.5×2），
+  /// 0.5 阈值够不着，不会误删真双边。
+  static List<List<List<double>>> _dedupeEdgeLines(
+    List<List<List<double>>> edges,
+  ) {
+    if (edges.length < 2) return edges;
+    const maxGap = 0.5;
+    const cell = 2.0;
+
+    double lenOf(List<List<double>> p) {
+      var L = 0.0;
+      for (var k = 1; k < p.length; k++) {
+        final dx = p[k][0] - p[k - 1][0], dy = p[k][1] - p[k - 1][1];
+        L += math.sqrt(dx * dx + dy * dy);
+      }
+      return L;
+    }
+
+    // 按总长降序（长边优先保留，短的重复边才被剔除）
+    final order = List<int>.generate(edges.length, (i) => i);
+    final lens = [for (final e in edges) lenOf(e)];
+    order.sort((a, b) => lens[b].compareTo(lens[a]));
+
+    // 已保留边线段网格：[ax, ay, bx, by, len, stamp]，按包围盒
+    // 外扩 maxGap 登记。stamp 为查询序号，同一段在多格重复出现
+    // 时靠它去重（免每段分配 Set，密集区省内存也省时间）。
+    // 长段先切成 ≤16 单位的小段再登记：整段按包围盒登记对
+    // 斜长段是 O(盒面积)（290 单位斜段 ≈ 2 万格），切小后
+    // 每段至多 ~81 格；小段与原段共线同向，判重口径不变
+    // （投影重叠按小段算，只会更保守地命中，不会漏判整段
+    // 重合——候选段的每个小段都会与保留小段比对）。
+    final grid = <int, List<List<double>>>{};
+    int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
+    void addSegs(List<List<double>> pts) {
+      for (var k = 1; k < pts.length; k++) {
+        final a = pts[k - 1], b = pts[k];
+        final ex = b[0] - a[0], ey = b[1] - a[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        final pieces = el > 16 ? (el / 16).ceil() : 1;
+        for (var pi = 0; pi < pieces; pi++) {
+          final t0 = pi / pieces, t1 = (pi + 1) / pieces;
+          final ax = a[0] + ex * t0, ay = a[1] + ey * t0;
+          final bx = a[0] + ex * t1, by = a[1] + ey * t1;
+          final gx0 = ((math.min(ax, bx) - maxGap) / cell).floor();
+          final gx1 = ((math.max(ax, bx) + maxGap) / cell).floor();
+          final gy0 = ((math.min(ay, by) - maxGap) / cell).floor();
+          final gy1 = ((math.max(ay, by) + maxGap) / cell).floor();
+          final seg = <double>[ax, ay, bx, by, el / pieces, 0];
+          for (var gx = gx0; gx <= gx1; gx++) {
+            for (var gy = gy0; gy <= gy1; gy++) {
+              (grid[gkey(gx, gy)] ??= <List<double>>[]).add(seg);
+            }
+          }
+        }
+      }
+    }
+
+    var queryStamp = 0;
+
+    /// 候选段 AB 是否与某条已保留段近重合（平行 + 间距 + 投影重叠）。
+    bool segDup(List<double> a, List<double> b) {
+      final sdx = b[0] - a[0], sdy = b[1] - a[1];
+      final sl = math.sqrt(sdx * sdx + sdy * sdy);
+      if (sl < 1e-12) return false;
+      final ux = sdx / sl, uy = sdy / sl;
+      final smx = (a[0] + b[0]) / 2, smy = (a[1] + b[1]) / 2;
+      final minX = math.min(a[0], b[0]) - maxGap;
+      final maxX = math.max(a[0], b[0]) + maxGap;
+      final minY = math.min(a[1], b[1]) - maxGap;
+      final maxY = math.max(a[1], b[1]) + maxGap;
+      final gx0 = (minX / cell).floor();
+      final gx1 = (maxX / cell).floor();
+      final gy0 = (minY / cell).floor();
+      final gy1 = (maxY / cell).floor();
+      queryStamp++;
+      for (var gx = gx0; gx <= gx1; gx++) {
+        for (var gy = gy0; gy <= gy1; gy++) {
+          final list = grid[gkey(gx, gy)];
+          if (list == null) continue;
+          for (final sg in list) {
+            if (sg[5] == queryStamp) continue;
+            sg[5] = queryStamp.toDouble();
+            final cx = sg[0], cy = sg[1], dx2 = sg[2], dy2 = sg[3];
+            // 包围盒粗筛：与候选段外扩盒不交的段直接跳过
+            if (math.max(cx, dx2) < minX ||
+                math.min(cx, dx2) > maxX ||
+                math.max(cy, dy2) < minY ||
+                math.min(cy, dy2) > maxY) {
+              continue;
+            }
+            final el = sg[4];
+            if (el < 1e-12) continue;
+            final ex = dx2 - cx, ey = dy2 - cy;
+            // 平行判据
+            final cos = (ux * ex + uy * ey).abs() / el;
+            if (cos < 0.9) continue;
+            // 间距：两段中点到对方直线的垂距都 < maxGap
+            final tmx = (cx + dx2) / 2, tmy = (cy + dy2) / 2;
+            final d1 = ((tmx - smx) * uy - (tmy - smy) * ux).abs();
+            if (d1 >= maxGap) continue;
+            final vx = ex / el, vy = ey / el;
+            final d2 = ((smx - tmx) * vy - (smy - tmy) * vx).abs();
+            if (d2 >= maxGap) continue;
+            // 投影重叠：对方端点投影到本段轴上，与 [0, sl] 的交集
+            final p0 = (cx - a[0]) * ux + (cy - a[1]) * uy;
+            final p1 = (dx2 - a[0]) * ux + (dy2 - a[1]) * uy;
+            final lo = math.max(0.0, math.min(p0, p1));
+            final hi = math.min(sl, math.max(p0, p1));
+            if (hi - lo > 0.5 * math.min(sl, el)) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // 候选边同样切 ≤16 单位小段逐段判重：整段判重时一个
+    // 290 单位的长直段只要有一小截贴上保留边就会整段算
+    // 重复（投影重叠按较短段算），会误杀大部分独一无二的
+    // 长边；切小后按小段计数 ≈ 按长度加权，85% 口径不变。
+    final dropped = <int>{};
+    for (final i in order) {
+      final e = edges[i];
+      if (e.length < 2) continue;
+      var dup = 0;
+      var pieceCount = 0;
+      for (var k = 1; k < e.length; k++) {
+        final a = e[k - 1], b = e[k];
+        final ex = b[0] - a[0], ey = b[1] - a[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        final pieces = el > 16 ? (el / 16).ceil() : 1;
+        for (var pi = 0; pi < pieces; pi++) {
+          pieceCount++;
+          final t0 = pi / pieces, t1 = (pi + 1) / pieces;
+          if (segDup(
+            [a[0] + ex * t0, a[1] + ey * t0],
+            [a[0] + ex * t1, a[1] + ey * t1],
+          )) {
+            dup++;
+          }
+        }
+      }
+      if (pieceCount >= 1 && dup >= (pieceCount * 0.85).ceil()) {
+        dropped.add(i);
+        continue;
+      }
+      addSegs(e);
+    }
+    if (dropped.isEmpty) return edges;
+    return [
+      for (var i = 0; i < edges.length; i++)
+        if (!dropped.contains(i)) edges[i],
+    ];
+  }
+
+  /// **路口转角封口（v3.53）**。
+  ///
+  /// 缺口机制（98989.dxf 实测）：双源同一条支路北半截取新源、
+  /// 南半截取老源时，主路边线被支路胶囊修剪后停在距支路边线
+  /// 2~3 单位处，转角是开口的。边线端点沿自身方向延伸
+  /// ≤3.5 单位能碰到异边线段时，把端点延长到交点封口
+  /// （只追加交点、不动原有点）；延伸段穿入建筑环则不延；
+  /// 端点已贴在异边线上（已接上）或射程内无异边线（真断头）
+  /// 不动。全部按延伸前的边线快照计算，不链式延伸。
+  static List<List<List<double>>> _closeEdgeCorners(
+    List<List<List<double>>> edges,
+    _BuildingClip? buildingClip,
+  ) {
+    if (edges.length < 2) return edges;
+    const maxExt = 3.5;
+    const cell = 4.0;
+
+    // 全部边线段网格：[ax, ay, bx, by, edgeIdx, stamp]
+    // stamp 为查询序号，同一段在多格重复出现时靠它去重。
+    // 长段切 ≤16 单位小段登记（整段包围盒登记对斜长段是
+    // O(盒面积)）；小段共线同向，射线求交与贴线判据不变。
+    final grid = <int, List<List<double>>>{};
+    int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
+    for (var i = 0; i < edges.length; i++) {
+      final pts = edges[i];
+      for (var k = 1; k < pts.length; k++) {
+        final a = pts[k - 1], b = pts[k];
+        final ex = b[0] - a[0], ey = b[1] - a[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        final pieces = el > 16 ? (el / 16).ceil() : 1;
+        for (var pi = 0; pi < pieces; pi++) {
+          final t0 = pi / pieces, t1 = (pi + 1) / pieces;
+          final ax = a[0] + ex * t0, ay = a[1] + ey * t0;
+          final bx = a[0] + ex * t1, by = a[1] + ey * t1;
+          final gx0 = (math.min(ax, bx) / cell).floor();
+          final gx1 = (math.max(ax, bx) / cell).floor();
+          final gy0 = (math.min(ay, by) / cell).floor();
+          final gy1 = (math.max(ay, by) / cell).floor();
+          final seg = <double>[ax, ay, bx, by, i.toDouble(), 0];
+          for (var gx = gx0; gx <= gx1; gx++) {
+            for (var gy = gy0; gy <= gy1; gy++) {
+              (grid[gkey(gx, gy)] ??= <List<double>>[]).add(seg);
+            }
+          }
+        }
+      }
+    }
+
+    var queryStamp = 0;
+    List<List<double>> nearSegs(List<double> pt, int selfIdx) {
+      final gx = (pt[0] / cell).floor(), gy = (pt[1] / cell).floor();
+      final out = <List<double>>[];
+      queryStamp++;
+      for (var ox = -1; ox <= 1; ox++) {
+        for (var oy = -1; oy <= 1; oy++) {
+          final list = grid[gkey(gx + ox, gy + oy)];
+          if (list == null) continue;
+          for (final sg in list) {
+            if (sg[4].toInt() == selfIdx) continue;
+            if (sg[5] == queryStamp) continue;
+            sg[5] = queryStamp.toDouble();
+            out.add(sg);
+          }
+        }
+      }
+      return out;
+    }
+
+    /// 点到线段距离的平方（免开方，密集区端点逐个查时省时）。
+    double dist2ToSeg(List<double> p, List<double> sg) {
+      final dx = sg[2] - sg[0], dy = sg[3] - sg[1];
+      final l2 = dx * dx + dy * dy;
+      var t = 0.0;
+      if (l2 > 1e-18) {
+        t = ((p[0] - sg[0]) * dx + (p[1] - sg[1]) * dy) / l2;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+      }
+      final qx = sg[0] + t * dx, qy = sg[1] + t * dy;
+      return (p[0] - qx) * (p[0] - qx) + (p[1] - qy) * (p[1] - qy);
+    }
+
+    bool extBlocked(List<double> a, List<double> b) {
+      final clip = buildingClip;
+      if (clip == null) return false;
+      final cands = clip.nearBox(
+        math.min(a[0], b[0]),
+        math.min(a[1], b[1]),
+        math.max(a[0], b[0]),
+        math.max(a[1], b[1]),
+      );
+      for (final ci in cands) {
+        if (_segRingIntervals(a, b, clip.rings[ci]).isNotEmpty) return true;
+      }
+      return false;
+    }
+
+    /// 端点 [end]（相邻内点 [inner] 定外延方向）可封口到的交点；
+    /// 已接上 / 射程内无异边线 / 延伸穿建筑 → null。
+    List<double>? cornerFor(
+        List<double> end, List<double> inner, int selfIdx) {
+      final dx = end[0] - inner[0], dy = end[1] - inner[1];
+      final l = math.sqrt(dx * dx + dy * dy);
+      if (l < 1e-12) return null;
+      final ux = dx / l, uy = dy / l;
+      final cands = nearSegs(end, selfIdx);
+      var bestT = double.infinity;
+      List<double>? bestPt;
+      for (final sg in cands) {
+        // 包围盒粗筛：整段都在射程外（端点 ±maxExt 盒外）的跳过
+        if (math.max(sg[0], sg[2]) < end[0] - maxExt ||
+            math.min(sg[0], sg[2]) > end[0] + maxExt ||
+            math.max(sg[1], sg[3]) < end[1] - maxExt ||
+            math.min(sg[1], sg[3]) > end[1] + maxExt) {
+          continue;
+        }
+        // 端点已贴在异边线上（已接上）→ 不动，免得穿过路口去够远边
+        if (dist2ToSeg(end, sg) < 0.0025) return null;
+        final ex = sg[2] - sg[0], ey = sg[3] - sg[1];
+        final den = ux * ey - uy * ex;
+        if (den.abs() < 1e-12) continue; // 平行，无交点
+        final vx = sg[0] - end[0], vy = sg[1] - end[1];
+        final t = (vx * ey - vy * ex) / den;
+        final s = (vx * uy - vy * ux) / den;
+        if (t > 0.05 && t <= maxExt && s >= 0 && s <= 1 && t < bestT) {
+          bestT = t;
+          bestPt = [end[0] + ux * t, end[1] + uy * t];
+        }
+      }
+      if (bestPt == null) return null;
+      if (extBlocked(end, bestPt)) return null;
+      return bestPt;
+    }
+
+    final out = <List<List<double>>>[];
+    for (var i = 0; i < edges.length; i++) {
+      final e = edges[i];
+      if (e.length < 2) {
+        out.add(e);
+        continue;
+      }
+      final extS = cornerFor(e.first, e[1], i);
+      final extE = cornerFor(e.last, e[e.length - 2], i);
+      if (extS == null && extE == null) {
+        out.add(e);
+        continue;
+      }
+      out.add([
+        ?extS,
+        ...e,
+        ?extE,
+      ]);
+    }
+    return out;
   }
 
   static _RoadTrim _buildRoadTrim(
@@ -3990,13 +4315,27 @@ class DxfExporter {
       final trim = roadStyle == RoadStyle.hollow ? roadTrim : null;
       // v3.43：中心线完全重合的重复道路不画第二遍（否则出现"多余的线"）
       final dropped = roadTrim?.dropped ?? const <int>{};
+      // v3.53：空心模式边线先收集、后统一处理再写出——近重合
+      // 边线合并（双源残留的贴边双线）与路口转角封口都要看
+      // 全图边线集合，逐条画时做不了。空心模式下 _appendRoadDualAndCenter
+      // 只往 c 写 DaoLuBian（路名走 lc 缓冲后置），延后写出
+      // 不改变实体相对顺序。
+      final edgeSink =
+          roadStyle == RoadStyle.hollow ? <List<List<double>>>[] : null;
       for (var ri = 0; ri < bm.roads.length; ri++) {
         if (dropped.contains(ri)) continue;
         _appendRoadDualAndCenter(c, lc, bm.roads[ri], baseLon, baseLat, scaleX,
             scaleY, scale, version, acc, showMinorRoadNames, placer,
             roadStyle: roadStyle, roadWidthScale: roadWidthScale,
             roadWidthMm: roadWidthMm, trim: trim, roadIdx: ri,
-            buildingClip: buildingClip);
+            buildingClip: buildingClip, edgeSink: edgeSink);
+      }
+      if (edgeSink != null) {
+        var edges = _dedupeEdgeLines(edgeSink);
+        edges = _closeEdgeCorners(edges, buildingClip);
+        for (final e in edges) {
+          _appendPolyline(c, 'DaoLuBian', e, version: version);
+        }
       }
     }
 
@@ -4143,6 +4482,12 @@ class DxfExporter {
 
     /// 本路在 `trim.bands` 中的下标（用于排除自身）。
     int roadIdx = -1,
+
+    /// 边线收集器（v3.53）。非空时空心模式的 DaoLuBian 边线
+    /// 不直接写出，而是收进此列表，由调用方在全部道路画完后
+    /// 统一做近重合边线合并 + 转角封口再写出（见
+    /// [_dedupeEdgeLines] / [_closeEdgeCorners]）。
+    List<List<List<double>>>? edgeSink,
   }) {
     final cart = <List<double>>[
       for (final p in rp.pts) [(p[1] - baseLon) * scaleX, (p[0] - baseLat) * scaleY]
@@ -4194,17 +4539,33 @@ class DxfExporter {
         }
 
         for (final seg in clean(left)) {
-          _appendPolyline(c, 'DaoLuBian', seg, version: version);
+          if (edgeSink != null) {
+            edgeSink.add(seg);
+          } else {
+            _appendPolyline(c, 'DaoLuBian', seg, version: version);
+          }
         }
         for (final seg in clean(right)) {
-          _appendPolyline(c, 'DaoLuBian', seg, version: version);
+          if (edgeSink != null) {
+            edgeSink.add(seg);
+          } else {
+            _appendPolyline(c, 'DaoLuBian', seg, version: version);
+          }
         }
       } else {
         if (left.length >= 2) {
-          _appendPolyline(c, 'DaoLuBian', left, version: version);
+          if (edgeSink != null) {
+            edgeSink.add(left);
+          } else {
+            _appendPolyline(c, 'DaoLuBian', left, version: version);
+          }
         }
         if (right.length >= 2) {
-          _appendPolyline(c, 'DaoLuBian', right, version: version);
+          if (edgeSink != null) {
+            edgeSink.add(right);
+          } else {
+            _appendPolyline(c, 'DaoLuBian', right, version: version);
+          }
         }
       }
     }

@@ -46,6 +46,32 @@ enum BuildingSource {
   }
 }
 
+/// 道路图源三档开关（v3.53，照 [BuildingSource] 镜像）。
+///
+/// 道路同样是双源：联网 OSM 与内置离线包（高德矢量瓦片）。两源
+/// 同一条路中心线可偏数米到十几米，自动合并靠去重兜底，但短段/
+/// 碎片仍会漏网（98989/7777.dxf 实测）。让用户自己选：
+///  · [auto]        自动合并：网络优先，内置经端点判据 + 全段
+///                  重叠率两级去重后补白（默认，旧行为）；
+///  · [networkOnly] 只用网络（Overpass/OSM）：图面最干净、与建筑
+///                  精细轮廓同源，但 OSM 覆盖低的区域小路会少；
+///  · [bundledOnly] 只用内置离线包：覆盖最全、无网可用，但精度
+///                  低一档；内置为空时回落网络，避免整图无路。
+/// 只影响道路，地名合并行为不动；端点延伸接路在合并路径上保留。
+enum RoadSource {
+  auto,
+  networkOnly,
+  bundledOnly;
+
+  /// 持久化名 → 枚举；未知/空回落 [auto]（旧版本无此设置时行为不变）。
+  static RoadSource fromName(String? name) {
+    for (final v in values) {
+      if (v.name == name) return v;
+    }
+    return RoadSource.auto;
+  }
+}
+
 /// 道路要素：`pts = [[lat, lon], ...]`（WGS84）。
 class RoadPoly {
   final List<List<double>> pts;
@@ -569,6 +595,11 @@ class BasemapFetcher {
     double farTolM = 20.0,
     double farThreshold = 0.85,
     double farNearMin = 0.40,
+
+    /// 采样步长强制值（米）：空 = 自动（总长 <30m 每 5m、否则
+    /// 15m，见 [_RoadSegGrid.overlapFractions]）；测试用它复现
+    /// v3.53 之前的 15m 单步长口径。
+    double? sampleStepM,
   }) {
     if (existing.isEmpty || candidate.pts.length < 2) return false;
     final grid = _RoadSegGrid(
@@ -579,7 +610,7 @@ class BasemapFetcher {
     for (final r in existing) {
       grid.register(r);
     }
-    final fr = grid.overlapFractions(candidate);
+    final fr = grid.overlapFractions(candidate, stepOverrideM: sampleStepM);
     return fr[0] >= threshold ||
         (fr[1] >= farThreshold && fr[0] >= farNearMin);
   }
@@ -1201,6 +1232,92 @@ class BasemapFetcher {
     return out;
   }
 
+  /// 把 [incoming]（内置候选）并入 [base]（已收路网）：先按
+  /// 路名+首末点精确键挡同一份数据读两遍，再按端点邻近判据
+  /// [_hasCoincident]（v3.39）与全段重叠率两级判据（v3.49/v3.52）
+  /// 丢掉与已收路网重合的候选（已收优先）。新收的路同步登记进
+  /// 两个索引，后面的候选也跟它们比（内置内部自去重）。
+  static List<RoadPoly> _mergeRoadsInto(
+    List<RoadPoly> base,
+    List<RoadPoly> incoming,
+    double cosLat,
+  ) {
+    final merged = <RoadPoly>[...base];
+    final seen = <String>{
+      for (final r in base) _roadKey(r),
+    };
+    // 端点邻近网格（0.002°≈200m 格）：新路进来时查附近 3×3 格
+    // 里的已有路，端点距离 <12m 且走向一致即判重合（v3.39）。
+    final near = <String, List<RoadPoly>>{};
+    String gk(double lat, double lon) =>
+        '${(lat * 500).floor()}|${(lon * 500).floor()}';
+    void register(RoadPoly r) {
+      if (r.pts.isEmpty) return;
+      for (final p in [r.pts.first, r.pts.last]) {
+        (near[gk(p[0], p[1])] ??= <RoadPoly>[]).add(r);
+      }
+    }
+
+    // v3.49：端点判据之外再加**全段重叠率**判据。端点判据
+    // 只能挡住"两端都对得上"的重复；密集区分段不一致时
+    // （短段压长路中段、长链压多条短段）端点永远对不上，
+    // 同一条路必然画两遍。重叠率按全部线段采样，见
+    // [roadMostlyOverlapsFor]。
+    final segGrid = _RoadSegGrid(cosLat: cosLat);
+
+    for (final r in base) {
+      register(r);
+      segGrid.register(r);
+    }
+    for (final rp in incoming) {
+      if (rp.pts.length < 2) continue;
+      if (!seen.add(_roadKey(rp))) continue;
+      if (_hasCoincident(near, gk, rp)) continue;
+      // v3.52 两级容差：12m 重叠率 ≥70%，或 20m ≥85%
+      // 且 12m ≥40%（抓 9~16m 游走偏移的双源重复带，
+      // 口径见 [roadMostlyOverlapsFor]）。
+      final fr = segGrid.overlapFractions(rp);
+      if (fr[0] >= 0.70 || (fr[1] >= 0.85 && fr[0] >= 0.40)) {
+        continue;
+      }
+      merged.add(rp);
+      register(rp);
+      segGrid.register(rp);
+    }
+    return merged;
+  }
+
+  /// 按 [RoadSource] 合并网络道路与内置道路（v3.53，照
+  /// [mergeBundledBuildingsFor] 镜像）。
+  ///
+  ///  · [RoadSource.networkOnly]：原样返回 [network]；
+  ///  · [RoadSource.bundledOnly]：只留内置（内部自去重）；
+  ///    内置为空（或去重后为空）时回落 [network]，避免整图无路；
+  ///  · [RoadSource.auto]：网络优先，内置经端点判据 + 全段
+  ///    重叠率两级去重后补白（v3.39~v3.52 既有管线）。
+  /// 合并路径（auto / bundledOnly）末尾保留 [extendRoadEndsFor]
+  /// 端点延伸接路（v3.52）：去重删掉的路上挂着的支路端点会
+  /// 悬空，合并后把够得着的端点延长接上。
+  static List<RoadPoly> mergeBundledRoadsFor({
+    required List<RoadPoly> network,
+    required List<RoadPoly> bundled,
+    required RoadSource source,
+    required double cosLat,
+  }) {
+    switch (source) {
+      case RoadSource.networkOnly:
+        return network;
+      case RoadSource.bundledOnly:
+        if (bundled.isEmpty) return network;
+        final kept = _mergeRoadsInto(const [], bundled, cosLat);
+        if (kept.isEmpty) return network;
+        return extendRoadEndsFor(kept);
+      case RoadSource.auto:
+        if (bundled.isEmpty) return network;
+        return extendRoadEndsFor(_mergeRoadsInto(network, bundled, cosLat));
+    }
+  }
+
   /// 按 [BuildingSource] 合并网络建筑与内置建筑环（v3.50）。
   ///
   ///  · [BuildingSource.networkOnly]：原样返回 [network]；
@@ -1600,6 +1717,10 @@ class BasemapFetcher {
     /// 只影响建筑的合并口径，不影响抓取/缓存（同一份网络数据
     /// 按所选口径合并），切换后无需刷新缓存即可生效。
     BuildingSource buildingSource = BuildingSource.auto,
+
+    /// 道路图源（v3.53）：默认自动合并（旧行为）。
+    /// 只影响道路的合并口径，不影响抓取/缓存，口径同上。
+    RoadSource roadSource = RoadSource.auto,
   }) async {
     if (labels.isEmpty && bboxOverride == null) return BasemapData.empty();
     final bbox = bboxOverride ?? boundsOf(labels, rangeM);
@@ -1776,7 +1897,13 @@ class BasemapFetcher {
       // 网络结果优先、内置只补缺（按路名+首末点去重）。走廊模式下仍走旧门槛
       // （走廊只要贴着线路那几十条，补 7000 条反而画乱）。
       final frameMode = bboxOverride != null;
-      final needRoads = frameMode || roadsOut.length < minRoads;
+      // 道路图源开关（v3.53）：只用网络时永不并入内置；只用内置
+      // 时恒并入（哪怕网络已经抓够）；自动沿用原门槛/图幅口径。
+      final needRoads = switch (roadSource) {
+        RoadSource.networkOnly => false,
+        RoadSource.bundledOnly => true,
+        RoadSource.auto => frameMode || roadsOut.length < minRoads,
+      };
       // 建筑图源开关（v3.50）：只用网络时永不并入内置；只用内置时
       // 恒并入（哪怕网络已经抓够）；自动沿用原门槛/图幅口径。
       final needBld = switch (buildingSource) {
@@ -1795,73 +1922,30 @@ class BasemapFetcher {
           final bundled = await BundledBasemap.instance;
           if (needRoads && bundled.roadsLoaded) {
             final br = bundled.roadsIn(bbox[1], bbox[0], bbox[3], bbox[2]);
-            if (br.isNotEmpty) {
-              // 合并：保留联网抓到的，补上内置里缺的（按名称+首尾点去重）
-              final merged = <RoadPoly>[...roadsOut];
-              final seen = <String>{
-                for (final r in roadsOut) _roadKey(r),
-              };
-              // **几何重合去重（v3.39）**
-              //
-              // [`_roadKey`] 是"路名+首末点精确坐标"，只能挡住同一份数据被
-              // 读两遍。而这里合并的是**两个数据源**（Overpass/OSM 与高德
-              // 矢量瓦片）：同一条路两边的节点位置本来就不一样（实测中位
-              // 偏差 2.8m），精确键永远不相等 → 同一条马路被画两遍，
-              // 双线各偏移几厘米，在 CAD 里放大就是"路是双影的"。
-              //
-              // 所以先按**端点邻近**建网格（0.002°≈200m 格），新路进来时
-              // 查附近 3×3 格里的已有路，端点距离 < 12m 且走向一致即判重合，
-              // 直接丢弃内置的那条（网络数据优先）。
-              final near = <String, List<RoadPoly>>{};
-              String gk(double lat, double lon) =>
-                  '${(lat * 500).floor()}|${(lon * 500).floor()}';
-              void register(RoadPoly r) {
-                if (r.pts.isEmpty) return;
-                for (final p in [r.pts.first, r.pts.last]) {
-                  (near[gk(p[0], p[1])] ??= <RoadPoly>[]).add(r);
-                }
-              }
-
-              // v3.49：端点判据之外再加**全段重叠率**判据。端点判据
-              // 只能挡住"两端都对得上"的重复；密集区分段不一致时
-              // （短段压长路中段、长链压多条短段）端点永远对不上，
-              // 同一条路必然画两遍。重叠率按全部线段采样，见
-              // [roadMostlyOverlapsFor]。
-              final segGrid = _RoadSegGrid(
-                cosLat: _cosLatOf((bbox[0] + bbox[2]) / 2),
-              );
-
-              for (final r in roadsOut) {
-                register(r);
-                segGrid.register(r);
-              }
-              for (final r in br) {
-                final rp = RoadPoly(
-                  r.pts,
-                  OverpassClient.gradeOf(r.highway),
-                  r.name,
-                );
-                if (rp.pts.length < 2) continue;
-                if (!seen.add(_roadKey(rp))) continue;
-                if (_hasCoincident(near, gk, rp)) continue;
-                // v3.52 两级容差：12m 重叠率 ≥70%，或 20m ≥85%
-                // 且 12m ≥40%（抓 9~16m 游走偏移的双源重复带，
-                // 口径见 [roadMostlyOverlapsFor]）。
-                final fr = segGrid.overlapFractions(rp);
-                if (fr[0] >= 0.70 || (fr[1] >= 0.85 && fr[0] >= 0.40)) {
-                  continue;
-                }
-                merged.add(rp);
-                register(rp);
-                segGrid.register(rp);
-              }
-              // v3.52：去重删掉的内置路上挂着的支路端点会悬空
-              // （与保留路错开 6~13.5m），合并后把够得着的端点
-              // 延长接上，见 [extendRoadEndsFor]。
-              roadsOut = extendRoadEndsFor(merged);
+            // 道路合并管线（v3.39 端点判据 → v3.49 全段重叠率 →
+            // v3.52 两级容差 + 端点延伸接路）与图源开关统一收
+            // 在 [mergeBundledRoadsFor] 里，口径见其文档。
+            final bundledPolys = <RoadPoly>[
+              for (final r in br)
+                if (r.pts.length >= 2)
+                  RoadPoly(r.pts, OverpassClient.gradeOf(r.highway), r.name),
+            ];
+            final netBefore = roadsOut;
+            roadsOut = mergeBundledRoadsFor(
+              network: roadsOut,
+              bundled: bundledPolys,
+              source: roadSource,
+              cosLat: _cosLatOf((bbox[0] + bbox[2]) / 2),
+            );
+            // mergeBundledRoadsFor 未实际合并/替换时原样返回
+            // 网络列表（同一对象）；换了数据才更新报告来源与计数。
+            if (!identical(roadsOut, netBefore)) {
               roadsReport = DatasetReport(
                 FetchState.ok,
-                source: _srcTag(roadsReport.source, '+内置'),
+                // 只用内置时来源写「内置」，自动合并写「+内置」。
+                source: roadSource == RoadSource.bundledOnly
+                    ? '内置'
+                    : _srcTag(roadsReport.source, '+内置'),
                 count: roadsOut.length,
               );
             }
@@ -2216,7 +2300,21 @@ class _RoadSegGrid {
   /// 同向已收线段的距离分桶——≤[tolM] 记近档（同时计入远档），
   /// ≤[tolFarM] 记远档。近档口径与 v3.49 的 [overlapFraction]
   /// 完全一致（12m + |cos| ≥ 0.85），远档只把距离放宽到 20m。
-  List<double> overlapFractions(RoadPoly r) {
+  ///
+  /// **短段加密采样（v3.53）**：98989/7777.dxf 实测路口短段
+  /// （中央分隔带穿越段，长约 11m）被双源各画一遍、错位
+  /// 2.3 图纸单位（≈7m）——15m 步长下短段只有 2 个采样点，
+  /// 采样点恰落在偏移峰值处时近档重叠率为 0，整段漏判。
+  /// 候选路总长 <30m 时改每 5m 采样（长路保持 15m），
+  /// 两级容差分桶口径不变。[stepOverrideM] 非空时强制步长
+  /// （供测试复现旧口径）。
+  List<double> overlapFractions(RoadPoly r, {double? stepOverrideM}) {
+    var totalLen = 0.0;
+    for (var k = 1; k < r.pts.length; k++) {
+      totalLen += _distM(r.pts[k - 1][0], r.pts[k - 1][1], r.pts[k][0],
+          r.pts[k][1]);
+    }
+    final stepM = stepOverrideM ?? (totalLen < 30 ? 5.0 : 15.0);
     var total = 0.0;
     var near = 0.0;
     var far = 0.0;
@@ -2230,7 +2328,7 @@ class _RoadSegGrid {
       final cl = math.sqrt(cdx * cdx + cdy * cdy);
       if (cl < 1e-9) continue;
       final ux = cdx / cl, uy = cdy / cl;
-      final n = math.max(2, (segLen / 15).ceil());
+      final n = math.max(2, (segLen / stepM).ceil());
       final w = segLen / n;
       for (var s = 0; s < n; s++) {
         final t = (s + 0.5) / n;
