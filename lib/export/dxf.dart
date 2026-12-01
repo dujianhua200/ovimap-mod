@@ -2116,6 +2116,12 @@ class DxfExporter {
         // 3.4~4.5 单位），固定 0.6 压不住、画出四条边线；而双向
         // 分隔的双幅路两中心线距 = 两半宽 + 中央分隔带 > 半宽和，
         // 0.7 倍半宽和够不着，不会误删真双幅。
+        //
+        // v3.52：系数 0.7 → 1.0。6666666.dxf 实测双源带中心距
+        // 3.1~5.5 单位（9~16m），0.7×半宽和（trunk+primary =
+        // 4.15×0.7 ≈ 2.9 单位）仍够不着；1.0 时 = 4.15 单位，
+        // 配合 basemap 两级去重兜住漏网的。真双幅路中心距
+        // 19~20m（6.3~6.7 单位）> 1.0×半宽和，不会误并。
         var hit = 0;
         var cosSum = 0.0;
         var cosN = 0;
@@ -2123,7 +2129,7 @@ class DxfExporter {
           final px = a[0] + sdx * t, py = a[1] + sdy * t;
           final d = nearestSeg(px, py, dir, nearHalf);
           final hitTol =
-              math.max(tol, (bands[bi].halfW + nearHalf[0]) * 0.7);
+              math.max(tol, (bands[bi].halfW + nearHalf[0]) * 1.0);
           if (d > hitTol) continue;
           var c = (sdx * dir[0] + sdy * dir[1]) / sl;
           if (c < 0) c = -c; // 反向折线

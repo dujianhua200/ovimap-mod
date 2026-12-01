@@ -554,21 +554,179 @@ class BasemapFetcher {
   /// 已收路网按**全部线段**建网格（不是只登记端点），所以分段
   /// 不一致、部分重叠都能命中；平行辅路方向虽一致但距离通常
   /// >12m，或只有一小段贴近，重叠率达不到 70%，不会误删。
+  ///
+  /// **两级容差（v3.52）**：6666666.dxf 实测同一条车行道两源
+  /// 中心线偏 9~16m 沿路游走——12m 单档只能罩住约一半长度，
+  /// 重叠率够不到 70%，重复带整段留下（信茶大道东段画出 4 带）。
+  /// 第二判据：20m 内重叠率 ≥85% **且** 12m 内 ≥40% 也判重复。
+  /// 恒定 18m 外的真平行辅路 12m 重叠率为 0，过不了 40% 这道
+  /// 闸，不会误删；方向判据 |cos| ≥ 0.85 两档不变。
   static bool roadMostlyOverlapsFor(
     List<RoadPoly> existing,
     RoadPoly candidate, {
     double tolM = 12.0,
     double threshold = 0.70,
+    double farTolM = 20.0,
+    double farThreshold = 0.85,
+    double farNearMin = 0.40,
   }) {
     if (existing.isEmpty || candidate.pts.length < 2) return false;
     final grid = _RoadSegGrid(
       cosLat: _cosLatOf(candidate.pts.first[0]),
       tolM: tolM,
+      tolFarM: farTolM,
     );
     for (final r in existing) {
       grid.register(r);
     }
-    return grid.overlapFraction(candidate) >= threshold;
+    final fr = grid.overlapFractions(candidate);
+    return fr[0] >= threshold ||
+        (fr[1] >= farThreshold && fr[0] >= farNearMin);
+  }
+
+  /// 合并后**端点延伸接路**（v3.52，道路缺口修复）。
+  ///
+  /// 缺口机制（6666666.dxf 实测 146 个悬空端点）：支路端点挂在
+  /// 被去重删掉的内置路中心线上，去重后与保留路错开 2~4.5
+  /// 图纸单位（6~13.5m），边线够不着、路口差一截。
+  ///
+  /// 对每条路的两个端点：距异路中心线 ≤[minGapM] 视为已接上
+  /// 不动；(minGapM, maxGapM] 内有异路中心线、且端点末段方向
+  /// 指向该异路（夹角 ≤[maxAngleDeg]）时，把端点延长到异路
+  /// 中心线上的投影点（只追加点、不动原有点，每端最多延一次，
+  /// 全部按延伸前的路网快照计算，不链式延伸）。方向不指向
+  /// 任何路的真断头（死胡同）不延——方向闸就是为它设的。
+  static List<RoadPoly> extendRoadEndsFor(
+    List<RoadPoly> roads, {
+    double maxGapM = 15.0,
+    double minGapM = 2.0,
+    double maxAngleDeg = 35.0,
+  }) {
+    if (roads.length < 2) return roads;
+    double? anyLat;
+    for (final r in roads) {
+      if (r.pts.isNotEmpty) {
+        anyLat = r.pts.first[0];
+        break;
+      }
+    }
+    if (anyLat == null) return roads;
+    final cosLat = _cosLatOf(anyLat);
+    final mPerDegLon = 111320.0 * cosLat;
+    const mPerDegLat = 110540.0;
+    const cellDeg = 0.002;
+    // 线段记录：[lat1, lon1, lat2, lon2, roadIdx]，按 maxGapM 外扩登记
+    final grid = <String, List<List<double>>>{};
+    String gk(int i, int j) => '$i|$j';
+
+    void regSeg(List<double> a, List<double> b, int ri) {
+      final dy = (b[0] - a[0]) * mPerDegLat;
+      final dx = (b[1] - a[1]) * mPerDegLon;
+      final lenM = math.sqrt(dx * dx + dy * dy);
+      if (lenM > 400) {
+        final n = (lenM / 200).ceil();
+        for (var s = 0; s < n; s++) {
+          final t0 = s / n, t1 = (s + 1) / n;
+          regSeg(
+            [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0],
+            [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1],
+            ri,
+          );
+        }
+        return;
+      }
+      final dLat = maxGapM / mPerDegLat;
+      final dLon = maxGapM / mPerDegLon;
+      final la0 = math.min(a[0], b[0]) - dLat;
+      final la1 = math.max(a[0], b[0]) + dLat;
+      final lo0 = math.min(a[1], b[1]) - dLon;
+      final lo1 = math.max(a[1], b[1]) + dLon;
+      final i0 = (la0 / cellDeg).floor(), i1 = (la1 / cellDeg).floor();
+      final j0 = (lo0 / cellDeg).floor(), j1 = (lo1 / cellDeg).floor();
+      final seg = [a[0], a[1], b[0], b[1], ri.toDouble()];
+      for (var i = i0; i <= i1; i++) {
+        for (var j = j0; j <= j1; j++) {
+          (grid[gk(i, j)] ??= <List<double>>[]).add(seg);
+        }
+      }
+    }
+
+    for (var i = 0; i < roads.length; i++) {
+      for (var k = 1; k < roads[i].pts.length; k++) {
+        regSeg(roads[i].pts[k - 1], roads[i].pts[k], i);
+      }
+    }
+
+    final cosLimit = math.cos(maxAngleDeg * math.pi / 180.0);
+
+    /// 端点 [end]（相邻内点 [inner] 定外延方向）可延伸到的投影点；
+    /// 已接上 / 无异路在射程内 / 方向不对 → null。
+    List<double>? extensionFor(
+        List<double> end, List<double> inner, int selfIdx) {
+      final ex = (end[1] - inner[1]) * mPerDegLon;
+      final ey = (end[0] - inner[0]) * mPerDegLat;
+      final el = math.sqrt(ex * ex + ey * ey);
+      if (el < 1e-9) return null;
+      final ux = ex / el, uy = ey / el;
+      final px = end[1] * mPerDegLon, py = end[0] * mPerDegLat;
+      final bucket =
+          grid[gk((end[0] / cellDeg).floor(), (end[1] / cellDeg).floor())];
+      if (bucket == null) return null;
+      var dMin = double.infinity;
+      var bestD = double.infinity;
+      List<double>? bestProj;
+      for (final sg in bucket) {
+        if (sg[4].toInt() == selfIdx) continue;
+        final ax = sg[1] * mPerDegLon, ay = sg[0] * mPerDegLat;
+        final bx = sg[3] * mPerDegLon, by = sg[2] * mPerDegLat;
+        final dx = bx - ax, dy = by - ay;
+        final l2 = dx * dx + dy * dy;
+        var t = 0.0;
+        if (l2 > 1e-12) {
+          t = ((px - ax) * dx + (py - ay) * dy) / l2;
+          if (t < 0) t = 0;
+          if (t > 1) t = 1;
+        }
+        final qx = ax + dx * t, qy = ay + dy * t;
+        final vx = qx - px, vy = qy - py;
+        final d = math.sqrt(vx * vx + vy * vy);
+        if (d < dMin) dMin = d;
+        if (d > maxGapM || d < 1e-9) continue;
+        final cos = (ux * vx + uy * vy) / d;
+        if (cos < cosLimit) continue;
+        if (d < bestD) {
+          bestD = d;
+          bestProj = [qy / mPerDegLat, qx / mPerDegLon];
+        }
+      }
+      if (dMin <= minGapM) return null; // 已接上异路，不动
+      return bestProj;
+    }
+
+    final out = <RoadPoly>[];
+    for (var i = 0; i < roads.length; i++) {
+      final r = roads[i];
+      if (r.pts.length < 2) {
+        out.add(r);
+        continue;
+      }
+      final extS = extensionFor(r.pts.first, r.pts[1], i);
+      final extE = extensionFor(r.pts.last, r.pts[r.pts.length - 2], i);
+      if (extS == null && extE == null) {
+        out.add(r);
+        continue;
+      }
+      out.add(RoadPoly(
+        [
+          ?extS,
+          ...r.pts,
+          ?extE,
+        ],
+        r.grade,
+        r.name,
+      ));
+    }
+    return out;
   }
 
   static double _cosLatOf(double lat) =>
@@ -1686,12 +1844,21 @@ class BasemapFetcher {
                 if (rp.pts.length < 2) continue;
                 if (!seen.add(_roadKey(rp))) continue;
                 if (_hasCoincident(near, gk, rp)) continue;
-                if (segGrid.overlapFraction(rp) >= 0.70) continue;
+                // v3.52 两级容差：12m 重叠率 ≥70%，或 20m ≥85%
+                // 且 12m ≥40%（抓 9~16m 游走偏移的双源重复带，
+                // 口径见 [roadMostlyOverlapsFor]）。
+                final fr = segGrid.overlapFractions(rp);
+                if (fr[0] >= 0.70 || (fr[1] >= 0.85 && fr[0] >= 0.40)) {
+                  continue;
+                }
                 merged.add(rp);
                 register(rp);
                 segGrid.register(rp);
               }
-              roadsOut = merged;
+              // v3.52：去重删掉的内置路上挂着的支路端点会悬空
+              // （与保留路错开 6~13.5m），合并后把够得着的端点
+              // 延长接上，见 [extendRoadEndsFor]。
+              roadsOut = extendRoadEndsFor(merged);
               roadsReport = DatasetReport(
                 FetchState.ok,
                 source: _srcTag(roadsReport.source, '+内置'),
@@ -1975,10 +2142,19 @@ bool _inBbox(double lat, double lon, List<double> bbox) =>
 /// 保证 tolM 内的线段都在桶里。超长线段先切成约 200m 的子段再登记，
 /// 避免一条长段铺满上万格。
 class _RoadSegGrid {
-  _RoadSegGrid({required this.cosLat, this.tolM = 12.0});
+  _RoadSegGrid({required this.cosLat, this.tolM = 12.0, this.tolFarM = 20.0});
 
   final double cosLat;
+
+  /// 近档容差（米）：采样点落在此距离内记为强重叠。
   final double tolM;
+
+  /// 远档容差（米，v3.52）：双源同一条路中心线可偏 9~16m 沿路
+  /// 游走（6666666.dxf 信茶大道东段实测），近档 12m 只能罩住
+  /// 一半长度、重叠率够不到 70%。远档配合"远档 ≥85% 且近档
+  /// ≥40%"的第二判据专抓这种游走偏移；恒定 18m 外的真平行
+  /// 辅路近档重叠率为 0，不会被第二判据误杀。
+  final double tolFarM;
 
   static const double _cellDeg = 0.002;
   static const double _mPerDegLat = 110540.0;
@@ -2014,8 +2190,11 @@ class _RoadSegGrid {
       }
       return;
     }
-    final dLat = tolM / _mPerDegLat;
-    final dLon = tolM / _mPerDegLon;
+    // 登记外扩取两档较大者：查询只看采样点所在格，远档 20m 内的
+    // 线段必须先登记进该格才查得到（近档 12m 自然也被覆盖）。
+    final expandM = math.max(tolM, tolFarM);
+    final dLat = expandM / _mPerDegLat;
+    final dLon = expandM / _mPerDegLon;
     final la0 = math.min(a[0], b[0]) - dLat;
     final la1 = math.max(a[0], b[0]) + dLat;
     final lo0 = math.min(a[1], b[1]) - dLon;
@@ -2030,10 +2209,17 @@ class _RoadSegGrid {
     }
   }
 
-  /// 候选路被已收路网覆盖的长度比例（0~1，长度加权）。
-  double overlapFraction(RoadPoly r) {
+  /// 候选路被已收路网覆盖的长度比例（0~1，长度加权，近档口径）。
+  double overlapFraction(RoadPoly r) => overlapFractions(r)[0];
+
+  /// 两档覆盖比例 `[近档, 远档]`（v3.52）：采样点按其到最近
+  /// 同向已收线段的距离分桶——≤[tolM] 记近档（同时计入远档），
+  /// ≤[tolFarM] 记远档。近档口径与 v3.49 的 [overlapFraction]
+  /// 完全一致（12m + |cos| ≥ 0.85），远档只把距离放宽到 20m。
+  List<double> overlapFractions(RoadPoly r) {
     var total = 0.0;
-    var hit = 0.0;
+    var near = 0.0;
+    var far = 0.0;
     for (var k = 1; k < r.pts.length; k++) {
       final a = r.pts[k - 1], b = r.pts[k];
       final segLen = _distM(a[0], a[1], b[0], b[1]);
@@ -2051,19 +2237,30 @@ class _RoadSegGrid {
         final la = a[0] + (b[0] - a[0]) * t;
         final lo = a[1] + (b[1] - a[1]) * t;
         total += w;
-        if (_nearSeg(la, lo, ux, uy)) hit += w;
+        final tier = _nearTier(la, lo, ux, uy);
+        if (tier == 2) {
+          near += w;
+          far += w;
+        } else if (tier == 1) {
+          far += w;
+        }
       }
     }
-    return total <= 0 ? 0 : hit / total;
+    if (total <= 0) return const [0, 0];
+    return [near / total, far / total];
   }
 
-  bool _nearSeg(double lat, double lon, double ux, double uy) {
+  /// 采样点命中档位：2 = 近档（≤[tolM]），1 = 远档（≤[tolFarM]），
+  /// 0 = 未命中。方向判据 |cos| ≥ 0.85 两档相同；取全部同向
+  /// 线段里距离最小者定档（不能见远档就停，近处可能还有更近的）。
+  int _nearTier(double lat, double lon, double ux, double uy) {
     final bucket =
         _grid[_gk((lat / _cellDeg).floor(), (lon / _cellDeg).floor())];
-    if (bucket == null) return false;
+    if (bucket == null) return 0;
     // 采样点转米制（相对原点任意，差值才有意义）
     final px = lon * _mPerDegLon;
     final py = lat * _mPerDegLat;
+    var best = double.infinity;
     for (final sg in bucket) {
       final ax = sg[1] * _mPerDegLon, ay = sg[0] * _mPerDegLat;
       final bx = sg[3] * _mPerDegLon, by = sg[2] * _mPerDegLat;
@@ -2083,11 +2280,16 @@ class _RoadSegGrid {
         ex = dx / l;
         ey = dy / l;
       }
-      if (d > tolM) continue;
-      if (l2 < 1e-12) return true; // 退化点段：距离命中即算
-      final cos = (ux * ex + uy * ey).abs();
-      if (cos >= 0.85) return true;
+      if (d > tolFarM || d >= best) continue;
+      if (l2 >= 1e-12) {
+        final cos = (ux * ex + uy * ey).abs();
+        if (cos < 0.85) continue;
+      }
+      // 退化点段（l2≈0）：距离命中即算，与 v3.49 口径一致
+      best = d;
     }
-    return false;
+    if (best <= tolM) return 2;
+    if (best <= tolFarM) return 1;
+    return 0;
   }
 }
