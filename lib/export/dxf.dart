@@ -133,6 +133,58 @@ class _RoadTrim {
       {this.dropped = const <int>{}});
 }
 
+/// 建筑遮挡索引（v3.51）：全部建筑环（图纸坐标，推离后）+ 包围盒方格。
+///
+/// 道路边线画之前先按建筑裁剪：边线进入建筑内部（或沿立面重合）
+/// 的部分丢掉，建筑是实心物、边线不该从它身上穿过去。
+/// 4444.dxf 实测 19 栋建筑被边线真正穿入内部——建筑夹在两条
+/// 内部路之间、边线沿立面走，整栋平移式的推离救不了，只能裁边线。
+class _BuildingClip {
+  final List<List<List<double>>> rings;
+  final Map<int, List<int>> _cells = <int, List<int>>{};
+  static const double _cell = 10.0;
+
+  _BuildingClip(this.rings) {
+    for (var i = 0; i < rings.length; i++) {
+      final ring = rings[i];
+      if (ring.length < 3) continue;
+      var minX = double.infinity, minY = double.infinity;
+      var maxX = -double.infinity, maxY = -double.infinity;
+      for (final p in ring) {
+        if (p[0] < minX) minX = p[0];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minY) minY = p[1];
+        if (p[1] > maxY) maxY = p[1];
+      }
+      final gx0 = (minX / _cell).floor(), gx1 = (maxX / _cell).floor();
+      final gy0 = (minY / _cell).floor(), gy1 = (maxY / _cell).floor();
+      for (var gx = gx0; gx <= gx1; gx++) {
+        for (var gy = gy0; gy <= gy1; gy++) {
+          (_cells[gx * 73856093 ^ gy * 19349663] ??= <int>[]).add(i);
+        }
+      }
+    }
+  }
+
+  /// 与线段包围盒相交的候选建筑环下标（去重）。
+  List<int> nearBox(double minX, double minY, double maxX, double maxY) {
+    final gx0 = (minX / _cell).floor(), gx1 = (maxX / _cell).floor();
+    final gy0 = (minY / _cell).floor(), gy1 = (maxY / _cell).floor();
+    final out = <int>[];
+    final seen = <int>{};
+    for (var gx = gx0; gx <= gx1; gx++) {
+      for (var gy = gy0; gy <= gy1; gy++) {
+        final hit = _cells[gx * 73856093 ^ gy * 19349663];
+        if (hit == null) continue;
+        for (final i in hit) {
+          if (seen.add(i)) out.add(i);
+        }
+      }
+    }
+    return out;
+  }
+}
+
 
 /// DXF 句柄分配器（仅 R2000 使用）。句柄为十六进制字符串、全局唯一、递增。
 /// 起始值 `0x30`（48）；模块空间块固定占 `1F`（31，小于起始值，不冲突）。
@@ -1672,7 +1724,12 @@ class DxfExporter {
       for (final c in cands) {
         final band = trim.bands[c[0]];
         if (band.idx == selfIdx) continue;
-        final r = band.halfW * 0.95;
+        // v3.51：胶囊半径取 1.02·halfW（旧 0.95）。十字路口四角处，
+        // 两条边线的交叉点恰在 (±halfW, ±halfW)：0.95 时该点在两条
+        // 胶囊之外，谁都不剪，边线在角上互相穿过去（4444.dxf 实测
+        // 271 对近垂直交叉，合成十字路口正好 4 对）。1.02 把交叉点
+        // 收进胶囊，边线停在对方边线内侧 2% 处，肉眼无缝。
+        final r = band.halfW * 1.02;
         if (r <= 1e-9) continue;
         final q0 = band.pts[c[1]], q1 = band.pts[c[1] + 1];
         // v3.42：**近乎同向的道路不当路口剪**。
@@ -1766,6 +1823,166 @@ class DxfExporter {
     return segs;
   }
 
+  /// 点是否在环内（射线法，边界不保证——调用方另用边界距离兜底）。
+  static bool _pointInRing(List<double> pt, List<List<double>> ring) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final xi = ring[i][0], yi = ring[i][1];
+      final xj = ring[j][0], yj = ring[j][1];
+      if (((yi > pt[1]) != (yj > pt[1])) &&
+          (pt[0] <
+              (xj - xi) * (pt[1] - yi) / ((yj - yi) + 1e-15) + xi)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  /// 点到环边界的最短距离。
+  static double _distToRing(List<double> pt, List<List<double>> ring) {
+    var best = double.infinity;
+    for (var i = 1; i < ring.length; i++) {
+      final a = ring[i - 1], b = ring[i];
+      final dx = b[0] - a[0], dy = b[1] - a[1];
+      final l2 = dx * dx + dy * dy;
+      var t = 0.0;
+      if (l2 > 1e-18) {
+        t = ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / l2;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+      }
+      final qx = a[0] + t * dx, qy = a[1] + t * dy;
+      final d = math.sqrt(
+          (pt[0] - qx) * (pt[0] - qx) + (pt[1] - qy) * (pt[1] - qy));
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  /// 线段 AB 落在环 [ring] 内部（或沿立面重合）的 t 区间（v3.51）。
+  ///
+  /// 先收集与环各边的交点 t（共线重合时取环边端点的投影 t），
+  /// 再逐子区间用中点判定：环内、或距边界 < 0.02（沿立面重合的
+  /// 双线）都算遮挡。
+  static List<List<double>> _segRingIntervals(
+      List<double> a, List<double> b, List<List<double>> ring) {
+    final wx = b[0] - a[0], wy = b[1] - a[1];
+    final wl2 = wx * wx + wy * wy;
+    if (wl2 < 1e-18) return const <List<double>>[];
+    final ts = <double>[0.0, 1.0];
+    for (var i = 1; i < ring.length; i++) {
+      final c = ring[i - 1], d = ring[i];
+      final ex = d[0] - c[0], ey = d[1] - c[1];
+      final den = wx * ey - wy * ex;
+      if (den.abs() < 1e-12) {
+        // 平行：共线时把环边端点投影到 AB 上（重合段的端点）
+        final vx = c[0] - a[0], vy = c[1] - a[1];
+        if ((vx * wy - vy * wx).abs() < 1e-9) {
+          for (final q in [c, d]) {
+            final t = ((q[0] - a[0]) * wx + (q[1] - a[1]) * wy) / wl2;
+            if (t > 0 && t < 1) ts.add(t);
+          }
+        }
+        continue;
+      }
+      final vx = c[0] - a[0], vy = c[1] - a[1];
+      final t = (vx * ey - vy * ex) / den;
+      final u = (vx * wy - vy * wx) / den;
+      if (t > 0 && t < 1 && u >= 0 && u <= 1) ts.add(t);
+    }
+    ts.sort();
+    final out = <List<double>>[];
+    for (var i = 1; i < ts.length; i++) {
+      final t0 = ts[i - 1], t1 = ts[i];
+      if (t1 - t0 < 1e-9) continue;
+      final tm = (t0 + t1) / 2;
+      final mid = <double>[a[0] + wx * tm, a[1] + wy * tm];
+      if (_pointInRing(mid, ring) || _distToRing(mid, ring) < 0.02) {
+        if (out.isNotEmpty && (out.last[1] - t0).abs() < 1e-9) {
+          out.last[1] = t1;
+        } else {
+          out.add(<double>[t0, t1]);
+        }
+      }
+    }
+    return out;
+  }
+
+  /// 把已按路面修剪过的边线段再按建筑裁剪（v3.51）。
+  ///
+  /// 建筑画在图上时边线不该穿过它：进入建筑内部或沿立面重合的
+  /// 部分丢掉。只在建筑确实被画出时调用（建筑不画则不裁，
+  /// 免得边线凭空缺口）。
+  static List<List<List<double>>> _clipSegsAgainstBuildings(
+      List<List<List<double>>> segs, _BuildingClip clip) {
+    final out = <List<List<double>>>[];
+    for (final line in segs) {
+      var keep = <List<double>>[];
+      void flush() {
+        if (keep.length >= 2) out.add(keep);
+        keep = <List<double>>[];
+      }
+
+      for (var i = 1; i < line.length; i++) {
+        final a = line[i - 1], b = line[i];
+        final cands = clip.nearBox(
+            math.min(a[0], b[0]),
+            math.min(a[1], b[1]),
+            math.max(a[0], b[0]),
+            math.max(a[1], b[1]));
+        if (cands.isEmpty) {
+          if (keep.isEmpty) keep.add(a);
+          keep.add(b);
+          continue;
+        }
+        final blocked = <List<double>>[];
+        for (final ci in cands) {
+          blocked.addAll(_segRingIntervals(a, b, clip.rings[ci]));
+        }
+        if (blocked.isEmpty) {
+          if (keep.isEmpty) keep.add(a);
+          keep.add(b);
+          continue;
+        }
+        blocked.sort((x, y) => x[0].compareTo(y[0]));
+        void emit(double t0, double t1) {
+          if (t1 - t0 < 1e-9) return;
+          final p0 = <double>[
+            a[0] + (b[0] - a[0]) * t0,
+            a[1] + (b[1] - a[1]) * t0
+          ];
+          final p1 = <double>[
+            a[0] + (b[0] - a[0]) * t1,
+            a[1] + (b[1] - a[1]) * t1
+          ];
+          if (keep.isNotEmpty) {
+            final last = keep.last;
+            if ((last[0] - p0[0]).abs() > 1e-9 ||
+                (last[1] - p0[1]).abs() > 1e-9) {
+              flush();
+            }
+          }
+          keep.add(p0);
+          keep.add(p1);
+        }
+
+        var cursor = 0.0;
+        for (final iv in blocked) {
+          if (iv[0] > cursor) emit(cursor, iv[0]);
+          if (iv[1] > cursor) cursor = iv[1];
+          if (cursor >= 1.0 - 1e-9) break;
+        }
+        if (cursor < 1.0 - 1e-9) {
+          emit(cursor, 1.0);
+        } else {
+          flush();
+        }
+      }
+      flush();
+    }
+    return out;
+  }
+
   /// 把所有道路收成"路面胶囊带 + 方格索引"，供路口修剪查询。
   ///
   /// 每格的边长取 4 倍最大半宽（下限 8 图纸单位）：路面带很窄，格子太大就退化
@@ -1807,11 +2024,12 @@ class DxfExporter {
     }
     order.sort((a, b) => lens[b]!.compareTo(lens[a]!));
 
-    // 已保留道路的线段网格（cell = 2 图纸单位，约为容差的 3 倍）
+    // 已保留道路的线段网格（cell = 2 图纸单位，约为容差的 3 倍）。
+    // 每段带上所属道路的半宽，供"路面带重叠"判据用（v3.51）。
     const cell = 2.0;
     final grid = <int, List<List<double>>>{};
     int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
-    void addSegs(List<List<double>> pts) {
+    void addSegs(List<List<double>> pts, double halfW) {
       for (var k = 1; k < pts.length; k++) {
         final a = pts[k - 1], b = pts[k];
         final gx0 = (math.min(a[0], b[0]) / cell).floor();
@@ -1821,14 +2039,16 @@ class DxfExporter {
         for (var gx = gx0; gx <= gx1; gx++) {
           for (var gy = gy0; gy <= gy1; gy++) {
             (grid[gkey(gx, gy)] ??= <List<double>>[])
-                .add([a[0], a[1], b[0], b[1]]);
+                .add([a[0], a[1], b[0], b[1], halfW]);
           }
         }
       }
     }
 
-    /// 返回点 [px],[py] 到"最近已保留线段"的距离；同时把该线段方向写进 [outDir]。
-    double nearestSeg(double px, double py, List<double> outDir) {
+    /// 返回点 [px],[py] 到"最近已保留线段"的距离；同时把该线段方向
+    /// 写进 [outDir]、所属道路半宽写进 [outHalf]。
+    double nearestSeg(
+        double px, double py, List<double> outDir, List<double> outHalf) {
       final gx = (px / cell).floor(), gy = (py / cell).floor();
       var best = double.infinity;
       for (var ox = -1; ox <= 1; ox++) {
@@ -1854,6 +2074,7 @@ class DxfExporter {
             }
             if (d < best) {
               best = d;
+              outHalf[0] = sg[4];
               final l = math.sqrt(l2);
               if (l > 1e-12) {
                 outDir[0] = dx / l;
@@ -1875,6 +2096,7 @@ class DxfExporter {
       // 逐**线段**判定：两端都贴近某条已保留道路，且与最近线段同向
       var dup = 0;
       final dir = <double>[0, 0];
+      final nearHalf = <double>[0];
       for (var k = 1; k < pts.length; k++) {
         final a = pts[k - 1], b = pts[k];
         final sdx = b[0] - a[0], sdy = b[1] - a[1];
@@ -1887,13 +2109,22 @@ class DxfExporter {
         // 改三点后这种"大部分重叠、末端探头"的段能被正确剔除；
         // 而 T 型接头的连接段（一端在主路、中点已离开、另一端在支路）
         // 只有 1/3 命中，不会被误删。
+        //
+        // v3.51：命中距离从固定 tol 放宽到"路面带重叠"判据：
+        // d ≤ max(tol, (本带半宽 + 对方半宽) × 0.7)。双源同一条路
+        // 中心线可偏 3~5 图纸单位（4444.dxf 主干道两带中心距约
+        // 3.4~4.5 单位），固定 0.6 压不住、画出四条边线；而双向
+        // 分隔的双幅路两中心线距 = 两半宽 + 中央分隔带 > 半宽和，
+        // 0.7 倍半宽和够不着，不会误删真双幅。
         var hit = 0;
         var cosSum = 0.0;
         var cosN = 0;
         for (final t in const [0.0, 0.5, 1.0]) {
           final px = a[0] + sdx * t, py = a[1] + sdy * t;
-          final d = nearestSeg(px, py, dir);
-          if (d > tol) continue;
+          final d = nearestSeg(px, py, dir, nearHalf);
+          final hitTol =
+              math.max(tol, (bands[bi].halfW + nearHalf[0]) * 0.7);
+          if (d > hitTol) continue;
           var c = (sdx * dir[0] + sdy * dir[1]) / sl;
           if (c < 0) c = -c; // 反向折线
           cosSum += c;
@@ -1910,7 +2141,7 @@ class DxfExporter {
         dropped.add(bands[bi].idx);
         continue;
       }
-      addSegs(pts);
+      addSegs(pts, bands[bi].halfW);
     }
     return dropped;
   }
@@ -3675,6 +3906,9 @@ class DxfExporter {
       }
     }
 
+    // 建筑遮挡索引（v3.51）：建筑确实被画出时才建，供道路边线裁剪。
+    _BuildingClip? buildingClip;
+
     // —— 建筑（先填充成块、再轮廓；文字后置）——
     if (buildingFill || layerBuildingOutline) {
       // **建筑躲开路面**（v3.30 引入，v3.41 修正启用条件）。
@@ -3705,6 +3939,8 @@ class DxfExporter {
           }
         }
       }
+      buildingClip = _BuildingClip(
+          [for (final rings in ringsPerBld) ...rings]);
       if (buildingFill) {
         for (final rings in ringsPerBld) {
           if (rings.isEmpty) continue;
@@ -3753,7 +3989,8 @@ class DxfExporter {
         _appendRoadDualAndCenter(c, lc, bm.roads[ri], baseLon, baseLat, scaleX,
             scaleY, scale, version, acc, showMinorRoadNames, placer,
             roadStyle: roadStyle, roadWidthScale: roadWidthScale,
-            roadWidthMm: roadWidthMm, trim: trim, roadIdx: ri);
+            roadWidthMm: roadWidthMm, trim: trim, roadIdx: ri,
+            buildingClip: buildingClip);
       }
     }
 
@@ -3894,6 +4131,10 @@ class DxfExporter {
     /// "落在别家路面内"的区间切开，避免四条边线在路口互相穿透。
     _RoadTrim? trim,
 
+    /// 建筑遮挡索引（v3.51）。非空时边线再按建筑裁剪一次，
+    /// 进入建筑内部或沿立面重合的部分不画。
+    _BuildingClip? buildingClip,
+
     /// 本路在 `trim.bands` 中的下标（用于排除自身）。
     int roadIdx = -1,
   }) {
@@ -3937,12 +4178,19 @@ class DxfExporter {
         // **碎段合并**（v3.34.2）：路口修剪会把一条边线切成多段，
         // 加上内置路网 13 万条的密度，图面上会冒出大量小短线。
         // 这里把首尾相接、方向连续的段接回去，再接不上的丢掉。
-        for (final seg in _mergeEdgeSegments(
-            _clipRoadEdge(left, trim, roadIdx, halfW))) {
+        // v3.51：路面修剪后、合并前再按建筑裁剪（建筑遮挡边线）。
+        List<List<List<double>>> clean(List<List<double>> edge) {
+          var segs = _clipRoadEdge(edge, trim, roadIdx, halfW);
+          if (buildingClip != null) {
+            segs = _clipSegsAgainstBuildings(segs, buildingClip);
+          }
+          return _mergeEdgeSegments(segs);
+        }
+
+        for (final seg in clean(left)) {
           _appendPolyline(c, 'DaoLuBian', seg, version: version);
         }
-        for (final seg in _mergeEdgeSegments(
-            _clipRoadEdge(right, trim, roadIdx, halfW))) {
+        for (final seg in clean(right)) {
           _appendPolyline(c, 'DaoLuBian', seg, version: version);
         }
       } else {

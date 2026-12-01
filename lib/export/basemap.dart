@@ -996,10 +996,13 @@ class BasemapFetcher {
     return insideM;
   }
 
-  /// 内置建筑并入前的最后一道过滤（v3.50）：
+  /// 内置建筑并入前的最后一道过滤（v3.50，v3.51 加细长碎片）：
   ///  1. 极小碎片：实地面积 < [minAreaM2]（默认 10㎡）——内置是
   ///     AI 提取，碎片比网络数据多（网络侧解析时已滤 <6㎡）；
-  ///  2. 被道路中心线穿过：穿入长 > 8m 且 > 建筑 bbox 短边的
+  ///  2. 细长碎片：面积 < 60㎡ 且 bbox 长宽比 > 3.5——AI 提取的
+  ///     墙线/围墙误检多是这种细条（4444.dxf 实测有 12.6×3.9m、
+  ///     15×3.6m 的细条混在正常建筑里），真小房长宽比很少超 3.5；
+  ///  3. 被道路中心线穿过：穿入长 > 8m 且 > 建筑 bbox 短边的
   ///     35%——路从建筑中间穿过去的整栋丢弃；大建筑只被小路
   ///     擦角（穿入短、占比低）的保留。
   static List<List<List<double>>> filterBundledBuildingsFor(
@@ -1011,23 +1014,28 @@ class BasemapFetcher {
     final out = <List<List<double>>>[];
     for (final ring in rings) {
       if (ring.length < 3) continue;
-      if (ringAreaM2For(ring) < minAreaM2) continue;
+      final area = ringAreaM2For(ring);
+      if (area < minAreaM2) continue;
+      var la0 = double.infinity, lo0 = double.infinity;
+      var la1 = -double.infinity, lo1 = -double.infinity;
+      for (final p in ring) {
+        if (p[0] < la0) la0 = p[0];
+        if (p[0] > la1) la1 = p[0];
+        if (p[1] < lo0) lo0 = p[1];
+        if (p[1] > lo1) lo1 = p[1];
+      }
+      final cosLat = _cosLatOf((la0 + la1) / 2);
+      final hM = (la1 - la0) * 110540.0;
+      final wM = (lo1 - lo0) * 111320.0 * cosLat;
+      final shortSide = math.min(hM, wM);
+      final longSide = math.max(hM, wM);
+      if (area < 60.0 && shortSide > 0 && longSide / shortSide > 3.5) {
+        continue;
+      }
       if (roads.isNotEmpty) {
         final insideM = roadInsideBuildingMFor(ring, roads);
-        if (insideM > 8.0) {
-          var la0 = double.infinity, lo0 = double.infinity;
-          var la1 = -double.infinity, lo1 = -double.infinity;
-          for (final p in ring) {
-            if (p[0] < la0) la0 = p[0];
-            if (p[0] > la1) la1 = p[0];
-            if (p[1] < lo0) lo0 = p[1];
-            if (p[1] > lo1) lo1 = p[1];
-          }
-          final cosLat = _cosLatOf((la0 + la1) / 2);
-          final hM = (la1 - la0) * 110540.0;
-          final wM = (lo1 - lo0) * 111320.0 * cosLat;
-          final shortSide = math.min(hM, wM);
-          if (shortSide > 0 && insideM > 0.35 * shortSide) continue;
+        if (insideM > 8.0 && shortSide > 0 && insideM > 0.35 * shortSide) {
+          continue;
         }
       }
       out.add(ring);

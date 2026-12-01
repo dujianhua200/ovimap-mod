@@ -138,6 +138,24 @@ void main() {
       final kept = BasemapFetcher.filterBundledBuildingsFor([ring], [road]);
       expect(kept, hasLength(1));
     });
+
+    test('细长碎片（12×3m，长宽比 4）丢弃（v3.51）', () {
+      final rings = [rectM(_lat0, _lon0, 12, 3)];
+      final kept = BasemapFetcher.filterBundledBuildingsFor(rings, const []);
+      expect(kept, isEmpty);
+    });
+
+    test('小而方正的真小房（8×6m）保留（v3.51）', () {
+      final rings = [rectM(_lat0, _lon0, 8, 6)];
+      final kept = BasemapFetcher.filterBundledBuildingsFor(rings, const []);
+      expect(kept, hasLength(1));
+    });
+
+    test('大面积细长建筑（60×12m，720㎡）保留（v3.51）', () {
+      final rings = [rectM(_lat0, _lon0, 60, 12)];
+      final kept = BasemapFetcher.filterBundledBuildingsFor(rings, const []);
+      expect(kept, hasLength(1), reason: '面积够大就不是碎片，长厂房合法');
+    });
   });
 
   group('v3.50 三档合并口径', () {
