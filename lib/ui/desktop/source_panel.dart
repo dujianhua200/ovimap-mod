@@ -269,6 +269,32 @@ class _SourcePanelBody extends StatelessWidget {
     );
   }
 
+  /// 业务图层显隐（v3.55 奥维式图层管理）：仅影响屏幕渲染，不影响 DXF 导出。
+  Widget _layerSection() {
+    Widget sw(String label, String key, bool v) => SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(label,
+              style: const TextStyle(color: kTextMain, fontSize: TokFs.body)),
+          value: v,
+          activeColor: kAccent,
+          onChanged: (nv) async {
+            await st.setLayerToggle(key, nv);
+            refresh();
+          },
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionTitle('业务图层（仅显示，不影响导出）'),
+        sw('杆路连线', AppState.prefLayerSegLines, st.layerSegLines),
+        sw('拓扑连线', AppState.prefLayerTopoLines, st.layerTopoLines),
+        sw('段距离文字', AppState.prefLayerSegTexts, st.layerSegTexts),
+        sw('标记名称文字', AppState.prefLayerLabelTexts, st.layerLabelTexts),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -278,6 +304,8 @@ class _SourcePanelBody extends StatelessWidget {
         _sourceSection(),
         const Divider(color: TokC.divider),
         _overlaySection(),
+        const Divider(color: TokC.divider),
+        _layerSection(),
         const Divider(color: TokC.divider),
         _customSection(),
       ],

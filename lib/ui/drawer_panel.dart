@@ -10,6 +10,7 @@ import '../sync/sync_controller.dart';
 import '../sync/sync_models.dart';
 import 'dialogs.dart';
 import 'export_center.dart';
+import 'trash_dialog.dart';
 import 'sync/sync_panel.dart';
 import 'design_tokens.dart';
 
@@ -74,6 +75,13 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
                     fontSize: 17,
                     fontWeight: FontWeight.bold)),
           ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: '回收站',
+            onPressed: () => showTrashDialog(context, st),
+            icon: const Icon(Icons.delete_outline,
+                color: kTextSub, size: 20),
+          ),
           TextButton.icon(
             onPressed: () async {
               // 导出全部收藏 KML
@@ -112,7 +120,27 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
           for (final f in st.folders)
             Padding(
               padding: const EdgeInsets.only(right: 6),
-              child: GestureDetector(
+              // v3.55：文件夹 chip 作为拖拽落点（长按工程拖到这里移动）
+              child: DragTarget<CollectionMeta>(
+                onWillAcceptWithDetails: (d) => d.data.folder != f.id,
+                onAcceptWithDetails: (d) async {
+                  await st.store.moveCollection(d.data.id, f.id);
+                  await st.refreshCollections();
+                  if (context.mounted) {
+                    toast(context,
+                        '已把「${d.data.name}」移到「${f.name}」');
+                  }
+                },
+                builder: (ctx, cand, rej) => Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                        color: cand.isNotEmpty
+                            ? kAccent
+                            : Colors.transparent,
+                        width: 1.5),
+                  ),
+                  child: GestureDetector(
                 onLongPress: f.id.isEmpty
                     ? null
                     : () => _folderMenu(context, f),
@@ -131,6 +159,8 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
                     st.folderId = f.id;
                     st.refreshUi();
                   },
+                ),
+                  ),
                 ),
               ),
             ),
@@ -242,7 +272,7 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
           child: Row(children: [
-            Text('共 ${items.length} 项',
+            Text('共 ${items.length} 项 · 长按拖到文件夹',
                 style: const TextStyle(color: kTextSub, fontSize: 11)),
             const Spacer(),
             TextButton(
@@ -288,6 +318,32 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
             ? const Color(0xFFFFD54F)
             : const Color(0xFF81C784);
 
+    // v3.55：长按拖起工程，拖到上方文件夹 chip 松手即移动（奥维式拖拽）
+    return LongPressDraggable<CollectionMeta>(
+      data: m,
+      feedback: Material(
+        elevation: 6,
+        borderRadius: BorderRadius.circular(20),
+        color: kAccent,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Text(m.name.isEmpty ? '未命名' : m.name,
+              style: const TextStyle(
+                  color: Colors.black,
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold)),
+        ),
+      ),
+      childWhenDragging: Opacity(
+        opacity: 0.35,
+        child: _itemCard(context, m, visible, status, kindTag, tagColor),
+      ),
+      child: _itemCard(context, m, visible, status, kindTag, tagColor),
+    );
+  }
+
+  Widget _itemCard(BuildContext context, CollectionMeta m, bool visible,
+      SyncStatus status, String kindTag, Color tagColor) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       decoration: BoxDecoration(
@@ -571,7 +627,7 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
         if (!context.mounted) return;
         await showDarkDialog(context,
             title: '删除收藏',
-            content: Text('确定删除「${m.name}」（${m.count} 点）？',
+            content: Text('确定删除「${m.name}」（${m.count} 点）？删除后进入回收站，可恢复。',
                 style: const TextStyle(color: kTextMain, fontSize: 13)),
             actions: [
               darkTextBtn('取消', () => Navigator.pop(context),

@@ -47,6 +47,11 @@ class AppState extends ChangeNotifier {
   static const prefSegPrefix = 'segPrefix';
   static const prefTdtKey = 'tiandituKey';
   static const prefTplId = 'tplId';
+  // 业务图层显隐（v3.55 奥维式图层管理；仅屏幕渲染，不影响 DXF 导出）
+  static const prefLayerSegLines = 'layerSegLines';
+  static const prefLayerTopoLines = 'layerTopoLines';
+  static const prefLayerSegTexts = 'layerSegTexts';
+  static const prefLayerLabelTexts = 'layerLabelTexts';
 
   final LabelStore store = LabelStore.instance;
 
@@ -157,6 +162,37 @@ class AppState extends ChangeNotifier {
   final Set<String> visibleCids = {};
   final Map<String, List<MapLabel>> overlayLabels = {};
 
+  // ---- 业务图层显隐（v3.55；默认全开，持久化） ----
+  bool layerSegLines = true; // 杆路连线
+  bool layerTopoLines = true; // 拓扑连线
+  bool layerSegTexts = true; // 段距离文字
+  bool layerLabelTexts = true; // 标记名称文字
+
+  /// 设置业务图层开关并持久化。name 取 prefLayer* 常量之一。
+  Future<void> setLayerToggle(String name, bool v) async {
+    switch (name) {
+      case prefLayerSegLines:
+        layerSegLines = v;
+        break;
+      case prefLayerTopoLines:
+        layerTopoLines = v;
+        break;
+      case prefLayerSegTexts:
+        layerSegTexts = v;
+        break;
+      case prefLayerLabelTexts:
+        layerLabelTexts = v;
+        break;
+      default:
+        return;
+    }
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(name, v);
+    } catch (_) {}
+  }
+
   // ---- 相机 ----
   double initLat = 34.80;
   double initLon = 114.35;
@@ -184,6 +220,14 @@ class AppState extends ChangeNotifier {
     final srcId = prefs.getString(prefSrc);
     overlayId = prefs.getString(prefOverlay);
     curSource = MapSources.byId(allSources, srcId);
+
+    // 业务图层显隐（v3.55）
+    try {
+      layerSegLines = prefs.getBool(prefLayerSegLines) ?? true;
+      layerTopoLines = prefs.getBool(prefLayerTopoLines) ?? true;
+      layerSegTexts = prefs.getBool(prefLayerSegTexts) ?? true;
+      layerLabelTexts = prefs.getBool(prefLayerLabelTexts) ?? true;
+    } catch (_) {}
 
     // 可见收藏
     try {
@@ -1395,14 +1439,28 @@ class AppState extends ChangeNotifier {
 
   /// 删除收藏工程（统一入口，含软删除同步通知）。
   ///
-  /// 与直接调用 `store.deleteCollection` 相比，额外：清理可见集合、刷新列表、
-  /// 通知同步器（服务端软删除 rev+1）。业务语义不变，仅集中收口。
+  /// v3.55 起用户主动删除走**回收站**（store.trashCollection，可恢复）；
+  /// 额外：清理可见集合、刷新列表、通知同步器（服务端软删除 rev+1）。
+  /// 同步器应用远端删除仍走 store.deleteCollection 硬删，不受影响。
   Future<void> deleteCollection(String cid) async {
-    await store.deleteCollection(cid);
+    await store.trashCollection(cid);
     visibleCids.remove(cid);
     overlayLabels.remove(cid);
     await refreshCollections();
     syncController?.onLocalDeleted(cid);
+    notifyListeners();
+  }
+
+  /// 从回收站恢复收藏工程。
+  Future<void> restoreTrashed(String cid) async {
+    await store.restoreCollection(cid);
+    await refreshCollections();
+    notifyListeners();
+  }
+
+  /// 彻底删除回收站里的收藏工程（不可恢复）。
+  Future<void> purgeTrashed(String cid) async {
+    await store.purgeCollection(cid);
     notifyListeners();
   }
 

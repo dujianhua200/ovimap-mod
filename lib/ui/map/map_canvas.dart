@@ -353,11 +353,15 @@ class _MapCanvasState extends State<MapCanvas> {
     final zoomForAcc = _mapReady ? (cam?.zoom ?? _infoZoom) : _infoZoom;
 
     final polylines = <Polyline>[
-      ...buildSegLines(st, st.labels, isDraft: true, camera: cam),
-      for (final e in st.overlayLabels.entries)
-        if (st.visibleCids.contains(e.key))
-        ...buildSegLines(st, e.value, camera: cam),
-      if (st.mode == AppMode.topoLink) ...buildTopoLines(st),
+      // 业务图层开关（v3.55）：仅屏幕渲染门控，不影响导出
+      if (st.layerSegLines)
+        ...buildSegLines(st, st.labels, isDraft: true, camera: cam),
+      if (st.layerSegLines)
+        for (final e in st.overlayLabels.entries)
+          if (st.visibleCids.contains(e.key))
+            ...buildSegLines(st, e.value, camera: cam),
+      if (st.layerTopoLines && st.mode == AppMode.topoLink)
+        ...buildTopoLines(st),
       if (st.measurePts.length >= 2)
         Polyline(
           points: [
@@ -482,7 +486,7 @@ class _MapCanvasState extends State<MapCanvas> {
               child: IgnorePointer(
                 child: CustomPaint(
                   painter: SegTextPainter(
-                      _mapReady && cam != null
+                      _mapReady && cam != null && st.layerSegTexts
                           ? collectSegTexts(st, cam)
                           : const []),
                 ),
@@ -779,7 +783,8 @@ List<Marker> buildBusinessMarkers(AppState st, MapCamera cam,
     // 轨迹/无标签：不画符号，只保留连线与距离
     if (l.typeId == 'track' || l.typeId == 'none') return;
     final d = st.toDisplay(l.lat, l.lon);
-    final skipName = cam.zoom < 14.5 && !draft;
+    final skipName =
+        !st.layerLabelTexts || (cam.zoom < 14.5 && !draft);
     final child = LabelSymbol(
       label: skipName ? (l.clone()..name = '') : l,
       selected: selected || batchSel,

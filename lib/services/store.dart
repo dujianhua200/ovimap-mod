@@ -27,6 +27,9 @@ class CollectionMeta {
   String lastDeviceId;
   String lastDeviceName;
 
+  /// 回收站删除时间（毫秒，v3.55；0 = 未删除，仅 trash.json 条目携带）。
+  int deletedAt;
+
   CollectionMeta({
     required this.id,
     this.name = '',
@@ -42,6 +45,7 @@ class CollectionMeta {
     this.updatedAt = 0,
     this.lastDeviceId = '',
     this.lastDeviceName = '',
+    this.deletedAt = 0,
   });
 
   factory CollectionMeta.fromJson(Map<String, dynamic> o) => CollectionMeta(
@@ -59,6 +63,7 @@ class CollectionMeta {
         updatedAt: (o['updatedAt'] as num?)?.toInt() ?? 0,
         lastDeviceId: (o['lastDeviceId'] as String?) ?? '',
         lastDeviceName: (o['lastDeviceName'] as String?) ?? '',
+        deletedAt: (o['deletedAt'] as num?)?.toInt() ?? 0,
       );
 
   Map<String, dynamic> toJson() => {
@@ -77,6 +82,7 @@ class CollectionMeta {
         if (updatedAt != 0) 'updatedAt': updatedAt,
         if (lastDeviceId.isNotEmpty) 'lastDeviceId': lastDeviceId,
         if (lastDeviceName.isNotEmpty) 'lastDeviceName': lastDeviceName,
+        if (deletedAt != 0) 'deletedAt': deletedAt,
       };
 }
 
@@ -386,6 +392,101 @@ await robustWriteAsString(
       final items = await _loadIndexItems();
       final out = items.where((m) => cid != (m['id'] as String?)).toList();
       await _saveIndexItems(out);
+    } catch (_) {}
+  }
+
+  // ---- 回收站（v3.55：用户主动删除走软删除，可恢复；同步远端删除仍硬删） ----
+
+  Future<List<Map<String, dynamic>>> _loadTrashItems() async {
+    final dir = await labelsDir();
+    final f = File('${dir.path}/trash.json');
+    if (!f.existsSync()) return [];
+    try {
+      final decoded = jsonDecode((await f.readAsString()).trim());
+      final items = decoded is Map ? decoded['items'] : decoded;
+      if (items is! List) return [];
+      return items
+          .cast<Map<String, dynamic>>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _saveTrashItems(List<Map<String, dynamic>> items) async {
+    final dir = await labelsDir();
+    await robustWriteAsString(
+        File('${dir.path}/trash.json'), jsonEncode({'items': items}));
+  }
+
+  /// 把收藏移入回收站：索引条目移出、内容文件改名保留。找不到返回 false。
+  Future<bool> trashCollection(String cid) async {
+    try {
+      final items = await _loadIndexItems();
+      final idx = items.indexWhere((m) => cid == (m['id'] as String?));
+      if (idx < 0) return false;
+      final entry = Map<String, dynamic>.from(items.removeAt(idx));
+      entry['deletedAt'] = DateTime.now().millisecondsSinceEpoch;
+      final trash = await _loadTrashItems();
+      trash.removeWhere((m) => cid == (m['id'] as String?));
+      trash.add(entry);
+      await _saveIndexItems(items);
+      await _saveTrashItems(trash);
+      final dir = await labelsDir();
+      final src = File('${dir.path}/collection_$cid.json');
+      final dst = File('${dir.path}/trash_collection_$cid.json');
+      if (dst.existsSync()) dst.deleteSync();
+      if (src.existsSync()) src.renameSync(dst.path);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 回收站列表（按删除时间倒序）。
+  Future<List<CollectionMeta>> listTrash() async {
+    final items = await _loadTrashItems();
+    return items.map(CollectionMeta.fromJson).toList()
+      ..sort((a, b) => b.deletedAt.compareTo(a.deletedAt));
+  }
+
+  /// 从回收站恢复收藏到索引（内容文件改回原名）。找不到返回 false。
+  Future<bool> restoreCollection(String cid) async {
+    try {
+      final trash = await _loadTrashItems();
+      final idx = trash.indexWhere((m) => cid == (m['id'] as String?));
+      if (idx < 0) return false;
+      final entry = Map<String, dynamic>.from(trash.removeAt(idx))
+        ..remove('deletedAt');
+      final items = await _loadIndexItems();
+      if (!items.any((m) => cid == (m['id'] as String?))) {
+        items.add(entry);
+        await _saveIndexItems(items);
+      }
+      await _saveTrashItems(trash);
+      final dir = await labelsDir();
+      final src = File('${dir.path}/trash_collection_$cid.json');
+      final dst = File('${dir.path}/collection_$cid.json');
+      if (src.existsSync()) {
+        if (dst.existsSync()) dst.deleteSync();
+        src.renameSync(dst.path);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 彻底删除回收站里的收藏（内容文件一并删除，不可恢复）。
+  Future<void> purgeCollection(String cid) async {
+    try {
+      final trash = await _loadTrashItems();
+      trash.removeWhere((m) => cid == (m['id'] as String?));
+      await _saveTrashItems(trash);
+      final dir = await labelsDir();
+      final f = File('${dir.path}/trash_collection_$cid.json');
+      if (f.existsSync()) f.deleteSync();
     } catch (_) {}
   }
 

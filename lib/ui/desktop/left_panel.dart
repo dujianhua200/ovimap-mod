@@ -13,6 +13,7 @@ import '../../sync/sync_models.dart';
 import '../design_tokens.dart';
 import '../dialogs.dart';
 import '../export_center.dart';
+import '../trash_dialog.dart';
 import '../sync/sync_panel.dart';
 import 'batch_export.dart';
 
@@ -252,6 +253,13 @@ class _LeftPanelState extends State<LeftPanel> {
             onPressed: () => _addFolder(parentId: ''),
             icon: const Icon(Icons.create_new_folder_outlined,
                 color: kAccent, size: 20),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: '回收站',
+            onPressed: () => showTrashDialog(context, st),
+            icon: const Icon(Icons.delete_outline,
+                color: kTextSub, size: 20),
           ),
           if (widget.onClose != null)
             IconButton(
@@ -1079,7 +1087,7 @@ class _LeftPanelState extends State<LeftPanel> {
         content: Text(
             '将删除：${parts.join('、')}。\n'
             '${projects.isEmpty && marks.isEmpty ? '' : '其中的点数据会随条目一起删除；'}'
-            '确认后不可撤销。',
+            '工程删除后进入回收站可恢复；文件夹与标记点删除不可撤销。',
             style: const TextStyle(color: kTextMain, fontSize: TokFs.body)),
         actions: [
           darkTextBtn('取消', () => Navigator.pop(context), color: kTextSub),
@@ -1395,7 +1403,7 @@ class _LeftPanelState extends State<LeftPanel> {
         if (!context.mounted) return;
         await showDarkDialog(context,
             title: '删除收藏',
-            content: Text('确定删除「${m.name}」（${m.count} 点）？',
+            content: Text('确定删除「${m.name}」（${m.count} 点）？删除后进入回收站，可恢复。',
                 style: const TextStyle(color: kTextMain, fontSize: TokFs.body)),
             actions: [
               darkTextBtn('取消', () => Navigator.pop(context),
