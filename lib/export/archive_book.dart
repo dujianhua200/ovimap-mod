@@ -140,15 +140,11 @@ class ArchiveBookExporter {
     var total = 0.0;
     for (final chain in buildLabelChains(labels)) {
       for (var i = 1; i < chain.length; i++) {
-        total += _segDist(chain[i - 1], chain[i]);
+        total += GeoUtil.segLenLabelFirst(chain[i - 1], chain[i]);
       }
     }
     return total;
   }
-
-  /// 段距（标注优先口径）——唯一实现见 [GeoUtil.segLenLabelFirst]。
-  static double _segDist(MapLabel a, MapLabel b) =>
-      GeoUtil.segLenLabelFirst(a, b);
 
   static String _two(int v) => v.toString().padLeft(2, '0');
 }

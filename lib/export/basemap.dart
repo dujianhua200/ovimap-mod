@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import '../geo/geo_util.dart';
 import '../models/map_label.dart';
 import '../services/amap.dart';
 import '../services/store.dart';
@@ -1125,19 +1126,6 @@ class BasemapFetcher {
     return sum.abs() / 2.0;
   }
 
-  /// 射线法点是否在环内（[pt] = [lat, lon]）。
-  static bool _pointInRing(List<double> pt, List<List<double>> ring) {
-    var inside = false;
-    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      final xi = ring[i][1], yi = ring[i][0];
-      final xj = ring[j][1], yj = ring[j][0];
-      final intersect = ((yi > pt[0]) != (yj > pt[0])) &&
-          (pt[1] < (xj - xi) * (pt[0] - yi) / ((yj - yi) + 1e-15) + xi);
-      if (intersect) inside = !inside;
-    }
-    return inside;
-  }
-
   /// 道路**中心线**穿入建筑环内部的总长（米，采样近似）。
   ///
   /// 与 DXF 阶段 `_pushBuildingOffRoads` 分工不同：那边处理"建筑
@@ -1178,7 +1166,7 @@ class BasemapFetcher {
         for (var s = 0; s < n; s++) {
           final t = (s + 0.5) / n;
           final pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-          if (_pointInRing(pt, ring)) insideM += segM / n;
+          if (GeoUtil.pointInRingLatLon(pt, ring)) insideM += segM / n;
         }
       }
     }
@@ -2195,7 +2183,8 @@ bool _inBbox(double lat, double lon, List<double> bbox) =>
     for (final p in extra) {
       var dup = false;
       for (final q in out) {
-        if (q.name == p.name && _haversineM(p.lat, p.lon, q.lat, q.lon) < 50) {
+        if (q.name == p.name &&
+            GeoUtil.haversine(p.lat, p.lon, q.lat, q.lon) < 50) {
           dup = true;
           break;
         }
@@ -2203,19 +2192,6 @@ bool _inBbox(double lat, double lon, List<double> bbox) =>
       if (!dup) out.add(p);
     }
     return out;
-  }
-
-  static double _haversineM(double la1, double lo1, double la2, double lo2) {
-    const r = 6371000.0;
-    double rad(double d) => d * math.pi / 180;
-    final dLat = rad(la2 - la1);
-    final dLon = rad(lo2 - lo1);
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(rad(la1)) *
-            math.cos(rad(la2)) *
-            math.sin(dLon / 2) *
-            math.sin(dLon / 2);
-    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
   }
 }
 

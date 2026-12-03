@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'geo_util.dart';
+
 /// 等距自动布杆纯算法（不依赖 Flutter，可单测）。
 ///
 /// 口径：给定起止两点与平均档距，沿两点连线等距落杆；
@@ -94,16 +96,7 @@ class RouteLayout {
     return out;
   }
 
-  /// 两点大圆距离（米），与 `GeoUtil.haversine` 口径一致。
-  static double haversineM(
-      double la1, double lo1, double la2, double lo2) {
-    final dLat = _rad(la2 - la1);
-    final dLon = _rad(lo2 - lo1);
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(_rad(la1)) *
-            math.cos(_rad(la2)) *
-            math.sin(dLon / 2) *
-            math.sin(dLon / 2);
-    return earthR * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-  }
+  /// 两点大圆距离（米）：委托 [GeoUtil.haversine]（唯一实现，口径一致）。
+  static double haversineM(double la1, double lo1, double la2, double lo2) =>
+      GeoUtil.haversine(la1, lo1, la2, lo2);
 }

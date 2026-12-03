@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:math' as math;
 
+import '../geo/geo_util.dart';
 import '../models/map_label.dart';
 import '../services/store.dart';
 /// 谷歌地球 KML 导出：折线 + 标签点 + 每段距离。
@@ -31,7 +31,7 @@ class KmlExporter {
     // 按统一链口径输出分组折线（与地图/其它导出一致，箱体不打断杆路）。
     if (filter != labelsOnly) {
       for (final chain in buildLabelChains(labels)) {
-        final isTrackChain = chain.every(_isTrackPoint);
+        final isTrackChain = chain.every(isTrackPoint);
         if (filter == tracksOnly && !isTrackChain) continue;
         _appendKmlLine(sb, name, chain);
       }
@@ -40,11 +40,11 @@ class KmlExporter {
     // 全部导出时保留杆路线的分段距离；轨迹纯线和仅轨迹模式不输出距离节点。
     if (filter == all) {
       for (final chain in buildLabelChains(labels)) {
-        if (chain.every(_isTrackPoint)) continue;
+        if (chain.every(isTrackPoint)) continue;
         for (var k = 1; k < chain.length; k++) {
           final a = chain[k - 1];
           final b = chain[k];
-          final d = b.distanceM ?? _haversine(a.lat, a.lon, b.lat, b.lon);
+          final d = b.distanceM ?? GeoUtil.haversine(a.lat, a.lon, b.lat, b.lon);
           final mLat = (a.lat + b.lat) / 2;
           final mLon = (a.lon + b.lon) / 2;
           sb.write('  <Placemark>\n');
@@ -63,7 +63,7 @@ class KmlExporter {
     // 标签点（name = 标签符号，与地图一致）；仅轨迹模式不输出点。
     if (filter != tracksOnly) {
       for (final l in labels) {
-        if (_isTrackPoint(l)) continue;
+        if (isTrackPoint(l)) continue;
         final sym =
             l.name.trim().isNotEmpty ? l.name.trim() : l.type.symbol;
         if (sym.isEmpty) continue;
@@ -88,9 +88,6 @@ class KmlExporter {
     return f;
   }
 
-  static bool _isTrackPoint(MapLabel label) =>
-      label.typeId == 'track' || label.typeId == 'none';
-
   static void _appendKmlLine(StringBuffer sb, String name, List<MapLabel> group) {
     if (group.length < 2) return;
     sb.write('  <Placemark>\n');
@@ -106,16 +103,6 @@ class KmlExporter {
     sb.write('      </coordinates>\n');
     sb.write('    </LineString>\n');
     sb.write('  </Placemark>\n');
-  }
-
-  static double _haversine(double la1, double lo1, double la2, double lo2) {
-    const r = 6371000.0;
-    final dLat = math.pi * (la2 - la1) / 180;
-    final dLon = math.pi * (lo2 - lo1) / 180;
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(math.pi * la1 / 180) * math.cos(math.pi * la2 / 180) *
-            math.sin(dLon / 2) * math.sin(dLon / 2);
-    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
   }
 
   static String _formatDist(double m) {

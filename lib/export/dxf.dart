@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:gbk_codec/gbk_codec.dart';
 
 import '../geo/geo_util.dart';
 import '../models/label_type.dart';
@@ -13,6 +12,7 @@ import 'dxf_layers.dart';
 import 'dxf_validate.dart';
 import 'dxf_version.dart';
 import 'frame_template.dart';
+import 'gbk_util.dart';
 import 'local_basemap.dart';
 import 'topo.dart';
 
@@ -805,7 +805,7 @@ class DxfExporter {
             math.pi;
         if (angle > 90 || angle < -90) angle += 180;
         final segmentDistance =
-            b.distanceM ?? _haversine(a.lat, a.lon, b.lat, b.lon);
+            b.distanceM ?? GeoUtil.haversine(a.lat, a.lon, b.lat, b.lon);
         routeTotalLen += segmentDistance;
         chainCum += segmentDistance;
         final segText = GeoUtil.segTextFor(b, _formatDistNoUnit(segmentDistance),
@@ -1101,24 +1101,8 @@ class DxfExporter {
     }
 
     // 两版本均用 GBK 字节写盘（中文 CAD 默认 ANSI_936 代码页），避免乱码
-    await robustWriteBytes(f, _gbkEncode(text));
+    await robustWriteBytes(f, gbkEncodeBytes(text));
     return DxfExportResult(f, warnings, report);
-  }
-
-  /// GBK 编码（带一次幂等重试）。
-  ///
-  /// `gbk_codec` 的全局 codec `gbk_bytes` 是**惰性初始化**的顶层变量，其构造会
-  /// 构建约两万余项的码表字面量；在极端并行负载（如 `flutter test` 全量并发）
-  /// 下首次初始化偶发瞬时失败（报
-  /// `type 'List<dynamic>' is not a subtype of type 'String'`；
-  /// Dart 惰性初始化抛出后，下次访问会重新执行初始化）。
-  /// 此处重试一次：**输出字节完全不变**，不改 DXF/GBK 任何语义。
-  static List<int> _gbkEncode(String text) {
-    try {
-      return gbk_bytes.encode(text);
-    } catch (_) {
-      return gbk_bytes.encode(text); // 二次访问重新执行惰性初始化
-    }
   }
 
   // ---- 实体输出辅助 ----
@@ -1828,21 +1812,6 @@ class DxfExporter {
     return segs;
   }
 
-  /// 点是否在环内（射线法，边界不保证——调用方另用边界距离兜底）。
-  static bool _pointInRing(List<double> pt, List<List<double>> ring) {
-    var inside = false;
-    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      final xi = ring[i][0], yi = ring[i][1];
-      final xj = ring[j][0], yj = ring[j][1];
-      if (((yi > pt[1]) != (yj > pt[1])) &&
-          (pt[0] <
-              (xj - xi) * (pt[1] - yi) / ((yj - yi) + 1e-15) + xi)) {
-        inside = !inside;
-      }
-    }
-    return inside;
-  }
-
   /// 点到环边界的最短距离。
   static double _distToRing(List<double> pt, List<List<double>> ring) {
     var best = double.infinity;
@@ -1902,7 +1871,7 @@ class DxfExporter {
       if (t1 - t0 < 1e-9) continue;
       final tm = (t0 + t1) / 2;
       final mid = <double>[a[0] + wx * tm, a[1] + wy * tm];
-      if (_pointInRing(mid, ring) || _distToRing(mid, ring) < 0.02) {
+      if (GeoUtil.pointInRingXY(mid, ring) || _distToRing(mid, ring) < 0.02) {
         if (out.isNotEmpty && (out.last[1] - t0).abs() < 1e-9) {
           out.last[1] = t1;
         } else {
@@ -3023,7 +2992,7 @@ class DxfExporter {
       final len = math.sqrt(dx * dx + dy * dy);
       var angle = len > 1e-6 ? math.atan2(dy, dx) * 180 / math.pi : 0.0;
       if (angle > 90 || angle < -90) angle += 180;
-      final dist = _haversine(p.src.lat, p.src.lon, n.src.lat, n.src.lon);
+      final dist = GeoUtil.haversine(p.src.lat, p.src.lon, n.src.lat, n.src.lon);
       final mx = (p1[0] + p2[0]) / 2, my = (p1[1] + p2[1]) / 2;
       // 距离放线上方，光缆型号放线下方
       _text(c, 'PeiXianTu', mx, my + 1.2, 2.5, dist.toStringAsFixed(1),
@@ -3718,7 +3687,7 @@ class DxfExporter {
     var trunkLen = 0.0;
     for (final g in groups.values) {
       if (g.length < 2) continue;
-      if (g.every(_isTrackPoint)) continue; // 轨迹链不当杆路主干
+      if (g.every(isTrackPoint)) continue; // 轨迹链不当杆路主干
       var len = 0.0;
       for (var i = 1; i < g.length; i++) {
         len += _segDistance(g[i - 1], g[i]);
@@ -3845,7 +3814,7 @@ class DxfExporter {
           _appendLine(c, 'PeiXianTu', px, midY, cx, midY);
           _appendLine(c, 'PeiXianTu', cx, midY, cx, cyTop);
         }
-        final dist = _haversine(p.src.lat, p.src.lon, n.src.lat, n.src.lon);
+        final dist = GeoUtil.haversine(p.src.lat, p.src.lon, n.src.lat, n.src.lon);
         _text(c, 'PeiXianTu', cx + 2, midY + 1.2, 2.5, dist.toStringAsFixed(1),
             style: true);
         if (n.cable.isNotEmpty) {
@@ -3999,20 +3968,6 @@ class DxfExporter {
   }
 
   // ---- 通用 ----
-
-  static bool _isTrackPoint(MapLabel label) =>
-      label.typeId == 'track' || label.typeId == 'none';
-
-  static double _haversine(double la1, double lo1, double la2, double lo2) {
-    const r = 6371000.0;
-    double rad(double d) => d * math.pi / 180;
-    final dLat = rad(la2 - la1);
-    final dLon = rad(lo2 - lo1);
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(rad(la1)) * math.cos(rad(la2)) *
-            math.sin(dLon / 2) * math.sin(dLon / 2);
-    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-  }
 
   /// DXF 段标注的距离数字：**不带单位**（图纸单位由图层设定，即米）。
   ///

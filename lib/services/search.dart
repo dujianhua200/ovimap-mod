@@ -1,8 +1,8 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+import '../geo/geo_util.dart';
 import 'amap.dart';
 import 'tianditu.dart';
 
@@ -103,17 +103,9 @@ class SearchService {
     return out;
   }
 
-  /// haversine 球面距离（米）。本地实现，不依赖导出层。
-  static double haversineM(double la1, double lo1, double la2, double lo2) {
-    const r = 6371000.0;
-    double rad(double d) => d * math.pi / 180;
-    final dLat = rad(la2 - la1);
-    final dLon = rad(lo2 - lo1);
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(rad(la1)) * math.cos(rad(la2)) *
-            math.sin(dLon / 2) * math.sin(dLon / 2);
-    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-  }
+  /// haversine 球面距离（米）：委托 [GeoUtil.haversine]（唯一实现）。
+  static double haversineM(double la1, double lo1, double la2, double lo2) =>
+      GeoUtil.haversine(la1, lo1, la2, lo2);
 
   static Future<List<SearchResult>> _nominatim(String q) async {
     final url = Uri.parse(

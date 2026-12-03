@@ -282,7 +282,7 @@ void toast(BuildContext context, String msg) {
 }
 
 /// 盘留数字显示：整数不带小数点，否则保留 1 位。
-String _fmtSlack(double v) =>
+String fmtSlack(double v) =>
     v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
 
 /// 交付生成文件给用户（导出统一出口）。
@@ -314,7 +314,7 @@ Future<void> showLabelProperties(
       text: label.usedHoles > 0 ? '${label.usedHoles}' : '');
   final ratioCtl = TextEditingController(text: label.splitterRatio);
   final slackCtl = TextEditingController(
-      text: label.slackM > 0 ? _fmtSlack(label.slackM) : '');
+      text: label.slackM > 0 ? fmtSlack(label.slackM) : '');
   final segCableCtl = TextEditingController(text: label.segCable);
   var segKind = label.segKind;
   // 段标注 chip 自动补距离：取同线组上一链点的段距（与地图渲染口径一致）。
@@ -666,124 +666,6 @@ Future<void> _showPhotoViewer(BuildContext context, String relName) async {
   );
 }
 
-/// 竣工距离确认（竣工模式每落一点弹出）。
-/// 段距基准 = 同线组上的上一杆（previousChainLabel），
-/// 中间插的箱体/文字不会干扰段距计算。
-Future<void> showCompletionSegment(
-    BuildContext context, AppState st, MapLabel endPoint) async {
-  final prev = st.previousChainLabel(endPoint);
-  final calculated = prev == null
-      ? 0.0
-      : GeoUtil.haversine(prev.lat, prev.lon, endPoint.lat, endPoint.lon);
-  final prevName = prev == null
-      ? '（起点）'
-      : (prev.name.trim().isNotEmpty ? prev.name.trim() : prev.type.name);
-  final distCtl =
-      TextEditingController(text: calculated.toStringAsFixed(1));
-  final segLabelCtl =
-      TextEditingController(text: endPoint.distLabel.trim());
-  final slackCtl = TextEditingController(
-      text: endPoint.slackM > 0 ? _fmtSlack(endPoint.slackM) : '');
-  final nameCtl = TextEditingController();
-  final noteCtl = TextEditingController();
-  var segKind = endPoint.segKind;
-
-  await showDarkDialog(
-    context,
-    title: '竣工距离确认',
-    barrierDismissible: false,
-    content: StatefulBuilder(
-      builder: (ctx, setSt) => SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-        Text('$calculated 米',
-            style: const TextStyle(
-                color: Color(0xFF9CCC65),
-                fontSize: 30,
-                fontWeight: FontWeight.bold)),
-        Text('上一杆：$prevName · 上式为地图计算值，可改为钢尺/测距轮实测值',
-            style: const TextStyle(color: kTextSub, fontSize: 11)),
-        const SizedBox(height: 12),
-        TextField(
-            controller: distCtl,
-            keyboardType:
-                const TextInputType.numberWithOptions(decimal: true),
-            style: const TextStyle(color: kTextMain, fontSize: 15),
-            decoration: dec('距离（米）')),
-        const SizedBox(height: 8),
-        TextField(
-            controller: segLabelCtl,
-            style: const TextStyle(color: kTextMain, fontSize: 14),
-            decoration: dec('本段标注（点下方快捷：埋42 / 吊38 / 钉25…）')),
-        const SizedBox(height: 6),
-        segPrefixChips(segLabelCtl, autoDist: prev == null ? null : calculated),
-        const SizedBox(height: 8),
-        TextField(
-            controller: slackCtl,
-            keyboardType:
-                const TextInputType.numberWithOptions(decimal: true),
-            style: const TextStyle(color: kTextMain, fontSize: 14),
-            decoration: dec('本段接头盘留（米，结算用量=丈量+盘留）')),
-        const SizedBox(height: 8),
-        const Text('本段敷设方式（决定连线颜色）',
-            style: TextStyle(color: kTextSub, fontSize: 11)),
-        Row(
-          children: [
-            for (final kv in const {0: '默认', 1: '架空', 2: '埋地', 3: '管道'}.entries)
-              Expanded(
-                child: RadioListTile<int>(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(kv.value,
-                      style:
-                          const TextStyle(color: kTextMain, fontSize: 12)),
-                  value: kv.key,
-                  groupValue: segKind,
-                  activeColor: kAccent,
-                  onChanged: (v) => setSt(() => segKind = v ?? 0),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        TextField(
-            controller: nameCtl,
-            style: const TextStyle(color: kTextMain, fontSize: 14),
-            decoration: dec('终点名称（可选）')),
-        const SizedBox(height: 8),
-        TextField(
-            controller: noteCtl,
-            style: const TextStyle(color: kTextMain, fontSize: 14),
-            decoration: dec('终点备注（可选）')),
-      ],
-      ),
-    ),
-    ),
-    actions: [
-      darkTextBtn('删除终点', () {
-        st.removeLabel(endPoint);
-        Navigator.pop(context);
-      }, color: TokC.danger),
-      darkTextBtn('确定', () {
-        final v = double.tryParse(distCtl.text.trim());
-        if (v == null || v <= 0) {
-          toast(context, '请输入大于 0 的距离');
-          return;
-        }
-        endPoint.distanceM = v;
-        endPoint.distLabel = segLabelCtl.text.trim();
-        final sk = double.tryParse(slackCtl.text.trim());
-        endPoint.slackM = (sk != null && sk > 0) ? sk : 0;
-        endPoint.segKind = segKind;
-        endPoint.name = nameCtl.text.trim();
-        endPoint.note = noteCtl.text.trim();
-        Navigator.pop(context);
-        st.updateLabel(endPoint);
-      }),
-    ],
-  );
-}
 
 /// 文字标注落点后立即输入内容。
 Future<void> showTextPrompt(

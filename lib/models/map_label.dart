@@ -204,6 +204,11 @@ class MapLabel {
 bool isLineMember(MapLabel l) =>
     l.typeId != 'text' && !l.type.isStandalone;
 
+/// 轨迹点（`track`/`none` 类型）：轨迹链不当杆路主干、不单独成标记。
+/// （v3.54 收敛：原 dxf.dart/kml.dart 各有一份逐字相同的私有实现。）
+bool isTrackPoint(MapLabel label) =>
+    label.typeId == 'track' || label.typeId == 'none';
+
 /// 把点集按线组拆成连线链——地图连线与全部导出（DXF/KML/CSV）的统一口径。
 ///
 /// 规则：

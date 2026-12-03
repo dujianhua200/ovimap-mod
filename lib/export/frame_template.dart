@@ -18,7 +18,7 @@ import 'dart:convert' show latin1, LineSplitter, Utf8Decoder, Utf8Encoder;
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:gbk_codec/gbk_codec.dart' show gbk_bytes;
+import 'gbk_util.dart';
 
 /// 图框图元（统一成简单几何，便于写进 R12/R2000）。
 sealed class FrameShape {
@@ -409,7 +409,7 @@ String _decodeDxfText(String s) {
   } catch (_) {}
   // ② GBK / GB18030（老 R12 图纸）
   try {
-    return gbk_bytes.decode(bytes);
+    return gbkDecodeBytes(bytes);
   } catch (_) {}
   // ③ 都失败：原样返回（绝不因编码问题丢掉整份图框）
   return s;

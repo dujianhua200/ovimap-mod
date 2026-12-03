@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import '../geo/geo_util.dart';
 import '../services/store.dart';
 import 'basemap.dart';
 import 'overpass.dart';
@@ -255,7 +256,7 @@ class GeoJsonImporter {
       if (routePts.isEmpty) return 0;
       var best = double.infinity;
       for (final p in routePts) {
-        final d = _haversineM(lat, lon, p[0], p[1]);
+        final d = GeoUtil.haversine(lat, lon, p[0], p[1]);
         if (d < best) best = d;
       }
       return best;
@@ -327,19 +328,6 @@ class GeoJsonImporter {
             source: 'local', count: places.length),
       ),
     );
-  }
-
-  static double _haversineM(double la1, double lo1, double la2, double lo2) {
-    const r = 6371000.0;
-    double rad(double d) => d * math.pi / 180;
-    final dLat = rad(la2 - la1);
-    final dLon = rad(lo2 - lo1);
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(rad(la1)) *
-            math.cos(rad(la2)) *
-            math.sin(dLon / 2) *
-            math.sin(dLon / 2);
-    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
   }
 
   static void _consumeGeometry(

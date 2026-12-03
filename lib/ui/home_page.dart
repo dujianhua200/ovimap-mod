@@ -1271,7 +1271,7 @@ class _HomePageState extends State<HomePage> {
               chain[i - 1].lat, chain[i - 1].lon, l.lat, l.lon);
       parts.add('距上点 ${GeoUtil.fmtDist(d)}');
     }
-    if (l.slackM > 0) parts.add('盘留${_fmtSlack(l.slackM)}m');
+    if (l.slackM > 0) parts.add('盘留${fmtSlack(l.slackM)}m');
     if (l.segCable.trim().isNotEmpty) parts.add(l.segCable.trim());
     if (l.photoPaths.isNotEmpty) parts.add('${l.photoPaths.length}图');
     if (l.note.trim().isNotEmpty) parts.add(l.note.trim());
@@ -1390,8 +1390,4 @@ class _HomePageState extends State<HomePage> {
   /// 链长显示：<1000m 显示米，≥1000m 显示公里。
   String _fmtChainLen(double m) =>
       m < 1000 ? '${m.toStringAsFixed(0)}m' : '${(m / 1000).toStringAsFixed(2)}km';
-
-  /// 盘留数字显示：整数不带小数点，否则保留 1 位。
-  String _fmtSlack(double v) =>
-      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
 }

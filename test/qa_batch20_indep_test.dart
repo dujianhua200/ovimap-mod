@@ -1150,8 +1150,8 @@ void main() {
         expect(pub.contains(banned), isFalse,
             reason: '不得新增依赖：$banned');
       }
-      // 既有依赖仍在
-      for (final keep in ['http:', 'gbk_codec:', 'flutter_map:', 'intl:']) {
+      // 既有依赖仍在（intl 于 v3.54 审计移除：全仓无 package:intl 引用）
+      for (final keep in ['http:', 'gbk_codec:', 'flutter_map:']) {
         expect(pub.contains(keep), isTrue);
       }
     });

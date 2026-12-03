@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+import '../geo/geo_util.dart';
 import 'basemap.dart';
 /// 一次竞速的结果（原文 + 是否"空答案兜底"），供上层区分
 /// "该范围确实无数据"与"数据源异常/疑似镜像故障"。
@@ -539,7 +540,10 @@ class OverpassClient {
           if (_ringAreaM2(ring) < 6) continue;
           final holes = <List<List<double>>>[];
           for (final h in innerRings) {
-            if (h.length >= 3 && _pointInRing(_centroid(h), ring)) holes.add(h);
+            if (h.length >= 3 &&
+                GeoUtil.pointInRingLatLon(_centroid(h), ring)) {
+              holes.add(h);
+            }
           }
           out.add(BuildingPoly([ring, ...holes], name));
         }
@@ -709,19 +713,6 @@ class OverpassClient {
       lon += p[1];
     }
     return [lat / ring.length, lon / ring.length];
-  }
-
-  /// 射线法点是否在环内。
-  static bool _pointInRing(List<double> pt, List<List<double>> ring) {
-    var inside = false;
-    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      final xi = ring[i][1], yi = ring[i][0];
-      final xj = ring[j][1], yj = ring[j][0];
-      final intersect = ((yi > pt[0]) != (yj > pt[0])) &&
-          (pt[1] < (xj - xi) * (pt[0] - yi) / ((yj - yi) + 1e-15) + xi);
-      if (intersect) inside = !inside;
-    }
-    return inside;
   }
 
   /// 坐标量化到 ~10m，用于近似端点判重。

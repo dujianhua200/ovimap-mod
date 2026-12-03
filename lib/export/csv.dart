@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import '../geo/geo_util.dart';
 import '../models/diff_report.dart';
@@ -131,7 +130,7 @@ class CsvExporter {
     for (final chain in buildLabelChains(labels)) {
       for (var i = 1; i < chain.length; i++) {
         final a = chain[i - 1], b = chain[i];
-        final d = _segDist(a, b);
+        final d = GeoUtil.segLenLabelFirst(a, b);
         kindLen[b.segKind] = (kindLen[b.segKind] ?? 0) + d;
         kindCnt[b.segKind] = (kindCnt[b.segKind] ?? 0) + 1;
         totalLen += d;
@@ -153,7 +152,7 @@ class CsvExporter {
         final a = chain[i - 1], b = chain[i];
         final spec = b.segCable.trim();
         if (spec.isEmpty) continue;
-        cableLen[spec] = (cableLen[spec] ?? 0) + _segDist(a, b);
+        cableLen[spec] = (cableLen[spec] ?? 0) + GeoUtil.segLenLabelFirst(a, b);
       }
     }
     for (final e in cableLen.entries) {
@@ -185,7 +184,7 @@ class CsvExporter {
     for (final chain in buildLabelChains(labels)) {
       for (var i = 1; i < chain.length; i++) {
         final a = chain[i - 1], b = chain[i];
-        kindLen[b.segKind] = (kindLen[b.segKind] ?? 0) + _segDist(a, b);
+        kindLen[b.segKind] = (kindLen[b.segKind] ?? 0) + GeoUtil.segLenLabelFirst(a, b);
       }
     }
     String lenKm(int kind) => ((kindLen[kind] ?? 0) / 1000).toStringAsFixed(3);
@@ -257,7 +256,7 @@ class CsvExporter {
           cLon: l.lon,
         ));
       } else {
-        final off = _haversine(d.lat, d.lon, l.lat, l.lon);
+        final off = GeoUtil.haversine(d.lat, d.lon, l.lat, l.lon);
         final status =
             off > offsetThreshold ? DiffStatus.moved : DiffStatus.same;
         if (status == DiffStatus.moved) {
@@ -297,7 +296,7 @@ class CsvExporter {
         final a = chain[i - 1], b = chain[i];
         final na = a.name.trim(), nb = b.name.trim();
         if (na.isEmpty || nb.isEmpty) continue;
-        designSegs['$na>$nb'] = _segDist(a, b);
+        designSegs['$na>$nb'] = GeoUtil.segLenLabelFirst(a, b);
       }
     }
     final segs = <DiffSegItem>[];
@@ -309,7 +308,7 @@ class CsvExporter {
         final dk = '$na>$nb';
         final dd = designSegs[dk];
         if (dd == null) continue;
-        final cd = _segDist(a, b);
+        final cd = GeoUtil.segLenLabelFirst(a, b);
         segs.add(DiffSegItem(
             seg: dk, designM: dd, compM: cd, deltaM: cd - dd));
       }
@@ -404,7 +403,7 @@ class CsvExporter {
     var total = 0.0;
     for (final chain in buildLabelChains(labels)) {
       for (var i = 1; i < chain.length; i++) {
-        total += _segDist(chain[i - 1], chain[i]);
+        total += GeoUtil.segLenLabelFirst(chain[i - 1], chain[i]);
       }
     }
     return total;
@@ -415,18 +414,4 @@ class CsvExporter {
     return '${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}';
   }
 
-  /// 段距（标注优先口径）——唯一实现见 [GeoUtil.segLenLabelFirst]。
-  static double _segDist(MapLabel a, MapLabel b) =>
-      GeoUtil.segLenLabelFirst(a, b);
-
-  static double _haversine(double la1, double lo1, double la2, double lo2) {
-    const r = 6371000.0;
-    double rad(double d) => d * math.pi / 180;
-    final dLat = rad(la2 - la1);
-    final dLon = rad(lo2 - lo1);
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(rad(la1)) * math.cos(rad(la2)) *
-            math.sin(dLon / 2) * math.sin(dLon / 2);
-    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-  }
 }

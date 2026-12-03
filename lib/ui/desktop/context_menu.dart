@@ -436,7 +436,7 @@ Future<void> _editSegKind(BuildContext context, AppState st, _Seg seg) async {
 Future<void> _editSegText(BuildContext context, AppState st, _Seg seg,
     {required bool cable}) async {
   final ctl = TextEditingController(
-      text: cable ? seg.b.segCable : _fmtSlack(seg.b.slackM));
+      text: cable ? seg.b.segCable : fmtSlack(seg.b.slackM));
   await showDarkDialog(
     context,
     title: cable ? '本段光缆型号' : '本段接头盘留（米）',
@@ -522,9 +522,6 @@ String _coord(AppState st, MapLabel l) {
   final d = st.toDisplay(l.lat, l.lon);
   return GeoUtil.formatCoord(d[0], d[1], st.coordFmt);
 }
-
-String _fmtSlack(double v) =>
-    v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
 
 void _copy(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));

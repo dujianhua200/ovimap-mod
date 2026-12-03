@@ -15,6 +15,9 @@ class GeoUtil {
   static const int fmtDm = 2;
 
   /// 大圆距离（米）。
+  ///
+  /// 全仓库唯一实现（v3.54 收敛：原 csv/kml/dxf/basemap/local_basemap/
+  /// route_layout/search 各有一份逐字相同的拷贝，现一律委托这里）。
   static double haversine(double la1, double lo1, double la2, double lo2) {
     final dLat = _rad(la2 - la1);
     final dLon = _rad(lo2 - lo1);
@@ -22,6 +25,32 @@ class GeoUtil {
         math.cos(_rad(la1)) * math.cos(_rad(la2)) *
             math.sin(dLon / 2) * math.sin(dLon / 2);
     return earthR * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  }
+
+  /// 点是否在环内（射线法，边界不保证——调用方另用边界距离兜底）。
+  ///
+  /// [pt] 与 [ring] 均为 `[x, y]` 顺序（图纸坐标）。
+  /// 全仓库唯一实现（v3.54 收敛：原 basemap/overpass/dxf 各一份，
+  /// 前两份是 `[lat, lon]` 顺序，见 [pointInRingLatLon]）。
+  static bool pointInRingXY(List<double> pt, List<List<double>> ring) =>
+      _rayCast(pt[0], pt[1], ring, 0, 1);
+
+  /// 点是否在环内（射线法）：[pt] 与 [ring] 均为 `[lat, lon]` 顺序。
+  static bool pointInRingLatLon(List<double> pt, List<List<double>> ring) =>
+      _rayCast(pt[1], pt[0], ring, 1, 0);
+
+  static bool _rayCast(
+      double px, double py, List<List<double>> ring, int xi, int yi) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final x1 = ring[i][xi], y1 = ring[i][yi];
+      final x2 = ring[j][xi], y2 = ring[j][yi];
+      if (((y1 > py) != (y2 > py)) &&
+          (px < (x2 - x1) * (py - y1) / ((y2 - y1) + 1e-15) + x1)) {
+        inside = !inside;
+      }
+    }
+    return inside;
   }
 
   /// 球面多边形面积（平方米，取绝对值）。
