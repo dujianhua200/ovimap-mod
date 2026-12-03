@@ -1355,7 +1355,8 @@ class _LeftPanelState extends State<LeftPanel> {
       case 'export':
         final ls = await st.store.loadCollection(m.id);
         if (context.mounted)
-          showExportDialog(context, ls, m.name, segPrefix: st.segPrefix);
+          showExportDialog(context, ls, m.name,
+              segPrefix: st.segPrefix, st: st, bridgeCid: m.id);
         break;
       case 'batch_export':
         // 批量导出：优先导出多选集合；无多选时退化为「仅本项」。

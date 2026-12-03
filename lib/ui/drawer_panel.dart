@@ -420,7 +420,8 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
       case 'export':
         final ls = await st.store.loadCollection(m.id);
         if (context.mounted)
-          showExportDialog(context, ls, m.name, segPrefix: st.segPrefix);
+          showExportDialog(context, ls, m.name,
+              segPrefix: st.segPrefix, st: st, bridgeCid: m.id);
         break;
       case 'import_boxes':
         if (!context.mounted) return;

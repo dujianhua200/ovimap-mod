@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../export/basemap.dart';
 import '../export/basemap_file_import.dart';
+import '../export/cadcraft_send.dart';
 import '../export/csv.dart';
 import '../geo/geo_convert.dart';
 import '../export/dxf.dart';
@@ -28,6 +29,7 @@ import '../services/photos.dart';
 import '../services/platform_caps.dart';
 import '../services/tile_cache.dart';
 import '../state/app_state.dart';
+import 'cadcraft_dialogs.dart';
 import 'design_tokens.dart';
 import 'desktop/source_panel.dart';
 
@@ -906,7 +908,7 @@ Future<void> showFinishDialog(BuildContext context, AppState st) async {
 
 Future<void> showExportDialog(BuildContext context, List<MapLabel> labels,
     String name,
-    {String segPrefix = ''}) async {
+    {String segPrefix = '', AppState? st, String bridgeCid = ''}) async {
   if (labels.isEmpty) {
     toast(context, '没有可导出的数据');
     return;
@@ -982,6 +984,28 @@ Future<void> showExportDialog(BuildContext context, List<MapLabel> labels,
                 if (context.mounted) shareFile(context, f);
               } catch (e) {
                 if (context.mounted) toast(context, '$e');
+              }
+            }),
+            if (st != null && bridgeCid.isNotEmpty)
+              _exportTile('📤 发送到 CadCraft（标签+轨迹，经同步桥接）', () async {
+                Navigator.pop(context);
+                await showCadcraftBridgeSendDialog(context, st,
+                    labels: labels, cid: bridgeCid, name: name);
+              }),
+            _exportTile('📤 发送到 CadCraft（GeoJSON + 带地理参照 DXF 文件）',
+                () async {
+              Navigator.pop(context);
+              try {
+                final r =
+                    await CadcraftSend.generate(name: name, labels: labels);
+                if (!context.mounted) return;
+                if (r.warnings.isNotEmpty) {
+                  toast(context, 'DXF 警告：${r.warnings.join('；')}');
+                }
+                await shareFile(context, r.geojsonFile);
+                if (context.mounted) await shareFile(context, r.dxfFile);
+              } catch (e) {
+                if (context.mounted) toast(context, '导出失败：$e');
               }
             }),
           ],

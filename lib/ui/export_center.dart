@@ -20,19 +20,23 @@ import 'design_tokens.dart';
 Future<void> openExportCenter(BuildContext context, AppState st) async {
   List<MapLabel> labels;
   String name;
+  String bridgeCid;
   if (st.mode == AppMode.topoLink) {
     labels = st.topoColl;
+    bridgeCid = st.topoCid;
     final nm = await st.store.loadCollectionName(st.topoCid);
     name = nm.isEmpty ? '配线' : nm;
   } else if (st.labels.isNotEmpty) {
     labels = st.labels;
+    bridgeCid = st.activeCollectionId;
     name = st.projectName.isEmpty ? '当前草稿' : st.projectName;
   } else {
     toast(context, '没有可导出的数据');
     return;
   }
   if (!context.mounted) return;
-  await showExportDialog(context, labels, name, segPrefix: st.segPrefix);
+  await showExportDialog(context, labels, name,
+      segPrefix: st.segPrefix, st: st, bridgeCid: bridgeCid);
 }
 
 /// 成册对象：当前草稿（[draft]=true）或某个收藏工程。

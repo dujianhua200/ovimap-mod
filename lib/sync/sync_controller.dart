@@ -114,6 +114,10 @@ class SyncController extends ChangeNotifier {
   String get deviceName =>
       _identity.deviceName.isEmpty ? DeviceIdentity.defaultDeviceName() : _identity.deviceName;
 
+  /// 当前同步 API 客户端（未配置 → null）。供 CadCraft 桥接发送复用
+  /// 同一通道/鉴权（与主线 ovimap 同名 getter）。
+  SyncApi? get syncApi => _api();
+
   SyncApi? _api() {
     if (!_identity.configured) return null;
     return SyncApi(

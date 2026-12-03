@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'sync_models.dart';
+import 'sync_protocol.dart';
 
 /// 网络层异常：HTTP 非 2xx / 业务 `code != 0` / 无网。
 class SyncApiException implements Exception {
@@ -71,9 +72,29 @@ class SyncApi {
   Map<String, String> get _headers => {
         'Authorization': 'Bearer $token',
         'X-Device-Id': deviceId,
-        'X-Device-Name': deviceName,
+        'X-Device-Name': headerSafeValue(deviceName),
         'Accept': 'application/json',
       };
+
+  /// HTTP 头值必须是 ASCII：设备名含中文（如默认名「手机」「电脑-…」）时
+  /// 原样放进头会触发 dart:io `FormatException: Invalid HTTP header field
+  /// value`，请求根本发不出去。非 ASCII 字符按 UTF-8 百分号编码（ASCII
+  /// 原样保留，含 `%` 本身也编码以免歧义）；服务端不读此头（设备名以
+  /// JSON 信封体内的 `deviceName` 为准），故编码不影响协议。
+  /// （与主线 ovimap 同款修复，2026-12-02 端到端冒烟抓到的真 bug。）
+  static String headerSafeValue(String v) {
+    final b = StringBuffer();
+    for (final rune in v.runes) {
+      if (rune >= 0x20 && rune <= 0x7E && rune != 0x25) {
+        b.writeCharCode(rune);
+      } else {
+        for (final byte in utf8.encode(String.fromCharCode(rune))) {
+          b.write('%${byte.toRadixString(16).toUpperCase().padLeft(2, '0')}');
+        }
+      }
+    }
+    return b.toString();
+  }
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final b = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
@@ -233,6 +254,47 @@ class SyncApi {
         for (final e in versions)
           if (e is Map) VersionInfo.fromJson(Map<String, dynamic>.from(e))
     ];
+  }
+
+  /// `PUT /project/:id/cadcraft`：写出 GeoJSON 文本到服务端
+  /// （CadCraft 桥接，`docs/cadcraft-link.md` §7.3）。
+  ///
+  /// 请求体为 JSON 信封 `{baseRev, geojson, dxf?, deviceId, deviceName,
+  /// updatedAt}`（`dxf` 为 `.ovimap.dxf` 字节的 base64，可选）。
+  /// 返回 [PutOk] / [PutConflict]，与 `PUT /project/:id` 同语义。
+  Future<PutResult> putCadcraft(
+    String cid, {
+    required int baseRev,
+    required String geojson,
+    String? dxfBase64,
+    required int updatedAt,
+  }) async {
+    final body = <String, dynamic>{
+      'baseRev': baseRev,
+      'geojson': geojson,
+      'deviceId': deviceId,
+      'deviceName': deviceName,
+      'updatedAt': updatedAt,
+    };
+    if (dxfBase64 != null) body['dxf'] = dxfBase64;
+    final r = await _send('PUT', _uri(cadcraftPath(cid)), body: body);
+    final p = _parse(r);
+    if ((p.env?['code'] as num?)?.toInt() == 409) return _conflictFrom(p.env);
+    _throwIfBad(p);
+    return PutOk(_dataRev(p.env, baseRev + 1));
+  }
+
+  /// `GET /project/:id/cadcraft`：拉取最新 CadCraft 桥接快照。
+  /// 不存在 → `null`（404）。CadCraft 不读写 collection `payload`。
+  Future<CadcraftSnapshot?> fetchCadcraft(String cid) async {
+    final r = await _get(_uri(cadcraftPath(cid)));
+    if (r.statusCode == 404) return null;
+    final p = _parse(r);
+    _throwIfBad(p);
+    final Object? data = p.env?['data'];
+    if (data is! Map) return null;
+    return CadcraftSnapshot.fromJson(
+        cid, Map<String, dynamic>.from(data));
   }
 
   /// `POST /project/:id/restore`：恢复到指定版本（生成新 rev）。

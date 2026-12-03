@@ -277,6 +277,46 @@ class IndexResult {
   const IndexResult(this.items);
 }
 
+/// CadCraft 桥接快照（`GET /project/:id/cadcraft` 的 `data`）。
+///
+/// 与主线 ovimap `sync_models.dart` 的同名类字段一致：
+/// CadCraft 不读写 collection `payload`，桥接 rev 独立于工程快照 rev。
+class CadcraftSnapshot {
+  final String cid;
+  final int rev;
+  final int updatedAt;
+  final String lastDeviceId;
+  final String lastDeviceName;
+  final String geojson;
+  final String? dxfBase64;
+
+  bool get hasDxf => dxfBase64 != null && dxfBase64!.isNotEmpty;
+
+  const CadcraftSnapshot({
+    required this.cid,
+    required this.rev,
+    this.updatedAt = 0,
+    this.lastDeviceId = '',
+    this.lastDeviceName = '',
+    required this.geojson,
+    this.dxfBase64,
+  });
+
+  factory CadcraftSnapshot.fromJson(
+      String cid, Map<String, dynamic> data) {
+    final dxf = data['dxf'];
+    return CadcraftSnapshot(
+      cid: cid,
+      rev: (data['rev'] as num?)?.toInt() ?? 0,
+      updatedAt: (data['updatedAt'] as num?)?.toInt() ?? 0,
+      lastDeviceId: (data['lastDeviceId'] as String?) ?? '',
+      lastDeviceName: (data['lastDeviceName'] as String?) ?? '',
+      geojson: (data['geojson'] as String?) ?? '',
+      dxfBase64: dxf is String && dxf.isNotEmpty ? dxf : null,
+    );
+  }
+}
+
 /// 上传/删除结果（sealed）。
 sealed class PutResult {
   const PutResult();
