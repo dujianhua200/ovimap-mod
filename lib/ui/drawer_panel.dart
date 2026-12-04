@@ -10,6 +10,7 @@ import '../sync/sync_controller.dart';
 import '../sync/sync_models.dart';
 import 'dialogs.dart';
 import 'export_center.dart';
+import 'track_convert_dialog.dart';
 import 'trash_dialog.dart';
 import 'sync/sync_panel.dart';
 import 'design_tokens.dart';
@@ -421,8 +422,12 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
                 icon: const Icon(Icons.more_vert, color: kTextSub, size: 20),
                 color: kPanelBg,
                 onSelected: (v) => _onAction(context, m, v),
-                itemBuilder: (ctx) => const [
-                  PopupMenuItem(
+                itemBuilder: (ctx) => [
+                  if (m.kind == 'track')
+                    PopupMenuItem(
+                        value: 'track2route',
+                        child: _mi(Icons.route, '转为杆路（自动布杆）')),
+                  const PopupMenuItem(
                       value: 'sync_project',
                       child: _mi(Icons.cloud_sync, '同步该工程')),
                   PopupMenuItem(
@@ -456,6 +461,9 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
   Future<void> _onAction(
       BuildContext context, CollectionMeta m, String action) async {
     switch (action) {
+      case 'track2route':
+        await showTrackConvertDialog(context, st, m);
+        break;
       case 'sync_project':
         final sync = context.read<SyncController?>();
         if (sync == null || !sync.configured) {

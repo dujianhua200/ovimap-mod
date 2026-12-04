@@ -13,6 +13,7 @@ import '../../sync/sync_models.dart';
 import '../design_tokens.dart';
 import '../dialogs.dart';
 import '../export_center.dart';
+import '../track_convert_dialog.dart';
 import '../trash_dialog.dart';
 import '../sync/sync_panel.dart';
 import 'batch_export.dart';
@@ -1264,7 +1265,7 @@ class _LeftPanelState extends State<LeftPanel> {
                 icon: const Icon(Icons.more_vert, color: kTextSub, size: 18),
                 color: kPanelBg,
                 onSelected: (v) => _onAction(context, m, v),
-                itemBuilder: (ctx) => _itemMenuEntries,
+                itemBuilder: (ctx) => _itemMenuEntriesFor(m),
               ),
             ],
           ),
@@ -1301,7 +1302,10 @@ class _LeftPanelState extends State<LeftPanel> {
       );
 
   /// 工程项动作清单——⋮ 按钮与**右键菜单**共用同一份，两边永远不会长得不一样。
-  List<PopupMenuEntry<String>> get _itemMenuEntries => [
+  List<PopupMenuEntry<String>> _itemMenuEntriesFor(CollectionMeta m) => [
+        if (m.kind == 'track')
+          const PopupMenuItem(
+              value: 'track2route', height: 34, child: Text('转为杆路（自动布杆）')),
         if (_selected.isNotEmpty)
           PopupMenuItem(
               value: 'del_sel',
@@ -1331,7 +1335,7 @@ class _LeftPanelState extends State<LeftPanel> {
       position: RelativeRect.fromRect(
           Rect.fromPoints(pos, pos), Offset.zero & overlay.size),
       color: kPanelBg,
-      items: _itemMenuEntries,
+      items: _itemMenuEntriesFor(m),
     );
     if (sel == null || !mounted) return;
     await _onAction(context, m, sel);
@@ -1342,6 +1346,9 @@ class _LeftPanelState extends State<LeftPanel> {
     switch (action) {
       case 'del_sel':
         await _deleteSelected();
+        return;
+      case 'track2route':
+        await showTrackConvertDialog(context, st, m);
         return;
       case 'sync':
         final sync = context.read<SyncController?>();

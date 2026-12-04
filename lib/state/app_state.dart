@@ -9,6 +9,7 @@ import '../geo/geo_convert.dart';
 import '../geo/geo_util.dart';
 import '../geo/route_layout.dart';
 import '../geo/route_segments.dart';
+import '../geo/track_to_route.dart';
 import '../export/basemap_file_import.dart';
 import '../export/kml_import.dart';
 import '../models/diff_report.dart';
@@ -1852,6 +1853,28 @@ class AppState extends ChangeNotifier {
     recordPaused = false;
     recordPts = [];
     recordDistance = 0;
+    await refreshCollections();
+    notifyListeners();
+    return cid;
+  }
+
+  /// 轨迹转杆路（v3.56）：把一条已保存的轨迹收藏按档距转成杆路工程
+  /// （新收藏，kind=label，原轨迹保留）。成功返回新工程 id，失败返回 null。
+  Future<String?> convertTrackToRoute(String trackCid,
+      {double spacingM = 50}) async {
+    final pts = await store.loadCollection(trackCid);
+    if (pts.length < 2) return null;
+    final poles = TrackToRoute.toPoles(pts, spacingM: spacingM);
+    if (poles.length < 2) return null;
+    final srcName = await store.loadCollectionName(trackCid);
+    final cid = await store.finishCollection(
+      name: '杆路-${srcName.isEmpty ? '轨迹' : srcName}',
+      kind: LabelStore.kindLabel,
+      folderId: '',
+      editMode: editModeName,
+      labels: poles,
+      clearDraftNow: false,
+    );
     await refreshCollections();
     notifyListeners();
     return cid;
