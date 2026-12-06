@@ -19,18 +19,19 @@ class PhotoBookExporter {
 
   static Future<File> export(String name, List<MapLabel> labels) async {
     final hasPhoto = labels.any((l) => l.photoPaths.isNotEmpty);
-    if (!hasPhoto) {
-      throw Exception('当前项目没有挂接照片的点位（点属性 → 拍照取证）');
+    final hasAttach = labels.any((l) => l.attachments.isNotEmpty);
+    if (!hasPhoto && !hasAttach) {
+      throw Exception('当前项目没有挂接照片或附件的点位（点属性 → 拍照取证 / 添加附件）');
     }
 
     final archive = Archive();
     final sb = StringBuffer();
-    sb.write('序号,点位名称,类型,纬度(WGS84),经度(WGS84),距上点(米),备注,照片数\r\n');
+    sb.write('序号,点位名称,类型,纬度(WGS84),经度(WGS84),距上点(米),备注,照片数,附件数,附件说明\r\n');
 
     var idx = 0;
     for (var i = 0; i < labels.length; i++) {
       final l = labels[i];
-      if (l.photoPaths.isEmpty) continue;
+      if (l.photoPaths.isEmpty && l.attachments.isEmpty) continue;
       idx++;
       final disp = (l.name.trim().isNotEmpty ? l.name.trim() : l.type.name)
           .replaceAll(_badNameChars, '_');
@@ -44,9 +45,14 @@ class PhotoBookExporter {
                 labels[i - 1].lat, labels[i - 1].lon, l.lat, l.lon);
         dist = d.toStringAsFixed(1);
       }
+      final attachCaptions = [
+        for (final a in l.attachments)
+          a.caption.isEmpty ? a.file : '${a.file}（${a.caption}）'
+      ].join('；');
       sb.write('$idx,${_esc(disp)},${_esc(l.type.name)},'
           '${l.lat.toStringAsFixed(8)},${l.lon.toStringAsFixed(8)},'
-          '$dist,${_esc(l.note.trim())},${l.photoPaths.length}\r\n');
+          '$dist,${_esc(l.note.trim())},${l.photoPaths.length},'
+          '${l.attachments.length},${_esc(attachCaptions)}\r\n');
 
       for (var p = 0; p < l.photoPaths.length; p++) {
         final abs = await PhotoService.absPath(l.photoPaths[p]);
@@ -59,6 +65,20 @@ class PhotoBookExporter {
                 .toLowerCase()
             : '.jpg';
         final fn = 'photos/${idx}_$disp\_${p + 1}$ext';
+        archive.addFile(ArchiveFile(fn, bytes.length, bytes));
+      }
+
+      // v3.57：非照片附件进 attachments/（照片类附件仍按附件处理，不重复进 photos/）
+      for (var a = 0; a < l.attachments.length; a++) {
+        final att = l.attachments[a];
+        final abs = await PhotoService.absPath(att.file);
+        final f = File(abs);
+        if (!f.existsSync()) continue;
+        final bytes = f.readAsBytesSync();
+        final ext = att.file.contains('.')
+            ? att.file.substring(att.file.lastIndexOf('.')).toLowerCase()
+            : '';
+        final fn = 'attachments/${idx}_$disp\_${a + 1}$ext';
         archive.addFile(ArchiveFile(fn, bytes.length, bytes));
       }
     }

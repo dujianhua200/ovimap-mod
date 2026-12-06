@@ -327,6 +327,23 @@ Future<void> showLabelProperties(
   final isWell = ['manhole', 'handwell', 'pipe'].contains(label.typeId);
   final isTopoBox = label.type.isTopoNode;
   var photos = List<String>.from(label.photoPaths);
+  // v3.57 通信表单：杆（杆高/拉线）、接头盒（型号/芯数）、箱体端口、附件
+  final isPole = isPoleLabel(label);
+  final isJoint = isJointLabel(label);
+  final isBox = isBoxLabel(label);
+  final poleHeightCtl = TextEditingController(
+      text: label.poleHeightM > 0 ? fmtSlack(label.poleHeightM) : '');
+  final guyCountCtl =
+      TextEditingController(text: label.guyCount > 0 ? '${label.guyCount}' : '');
+  final guyKindCtl = TextEditingController(text: label.guyKind);
+  final jointModelCtl = TextEditingController(text: label.jointModel);
+  final jointCoresCtl = TextEditingController(
+      text: label.jointCores > 0 ? '${label.jointCores}' : '');
+  final portTotalCtl = TextEditingController(
+      text: label.portTotal > 0 ? '${label.portTotal}' : '');
+  final portUsedCtl =
+      TextEditingController(text: label.portUsed > 0 ? '${label.portUsed}' : '');
+  var attachments = [for (final a in label.attachments) a.clone()];
 
   await showDarkDialog(
     context,
@@ -431,6 +448,79 @@ Future<void> showLabelProperties(
                   style: const TextStyle(color: kTextMain, fontSize: 14),
                   decoration: dec('分光比')),
             ],
+            if (isPole) ...[
+              const SizedBox(height: 8),
+              const Text('杆（可选，杆高进工程量分列）',
+                  style: TextStyle(color: kTextSub, fontSize: 11)),
+              Row(children: [
+                Expanded(
+                    child: TextField(
+                        controller: poleHeightCtl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        style: const TextStyle(color: kTextMain, fontSize: 14),
+                        decoration: dec('杆高（米，如 8 / 10）'))),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: TextField(
+                        controller: guyCountCtl,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: kTextMain, fontSize: 14),
+                        decoration: dec('拉线条数'))),
+              ]),
+              const SizedBox(height: 8),
+              TextField(
+                  controller: guyKindCtl,
+                  style: const TextStyle(color: kTextMain, fontSize: 14),
+                  decoration: dec('拉线类型（如 普通 / 撑杆 / 高桩）')),
+              Wrap(spacing: 6, children: [
+                for (final k in const ['普通', '撑杆', '高桩', '四方拉线'])
+                  ActionChip(
+                    label: Text(k, style: const TextStyle(fontSize: 11)),
+                    onPressed: () => guyKindCtl.text = k,
+                  ),
+              ]),
+            ],
+            if (isJoint) ...[
+              const SizedBox(height: 8),
+              const Text('接头盒（可选）',
+                  style: TextStyle(color: kTextSub, fontSize: 11)),
+              Row(children: [
+                Expanded(
+                    child: TextField(
+                        controller: jointModelCtl,
+                        style: const TextStyle(color: kTextMain, fontSize: 14),
+                        decoration: dec('型号（如 24芯卧式）'))),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: TextField(
+                        controller: jointCoresCtl,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: kTextMain, fontSize: 14),
+                        decoration: dec('芯数'))),
+              ]),
+            ],
+            if (isBox) ...[
+              const SizedBox(height: 8),
+              const Text('箱体端口（可选，已用≤总数）',
+                  style: TextStyle(color: kTextSub, fontSize: 11)),
+              Row(children: [
+                Expanded(
+                    child: TextField(
+                        controller: portTotalCtl,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: kTextMain, fontSize: 14),
+                        decoration: dec('端口总数（如 16）'))),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: TextField(
+                        controller: portUsedCtl,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: kTextMain, fontSize: 14),
+                        decoration: dec('已用端口'))),
+              ]),
+            ],
+            _attachmentSection(context, label, attachments, setSt),
           ],
         ),
       ),
@@ -489,6 +579,19 @@ Future<void> showLabelProperties(
         label.segCable = segCableCtl.text.trim();
         label.holes = int.tryParse(holesCtl.text.trim()) ?? 0;
         label.usedHoles = int.tryParse(usedCtl.text.trim()) ?? 0;
+        // v3.57 通信表单字段
+        final ph = double.tryParse(poleHeightCtl.text.trim());
+        label.poleHeightM = (ph != null && ph > 0) ? ph : 0;
+        label.guyCount = int.tryParse(guyCountCtl.text.trim()) ?? 0;
+        label.guyKind = guyKindCtl.text.trim();
+        label.jointModel = jointModelCtl.text.trim();
+        label.jointCores = int.tryParse(jointCoresCtl.text.trim()) ?? 0;
+        label.portTotal = int.tryParse(portTotalCtl.text.trim()) ?? 0;
+        label.portUsed = int.tryParse(portUsedCtl.text.trim()) ?? 0;
+        label.attachments = attachments;
+        if (label.portTotal > 0 && label.portUsed > label.portTotal) {
+          toast(context, '提示：已用端口超过端口总数，已保存，请核对');
+        }
         Navigator.pop(context);
         if (sourceCid.isEmpty) {
           st.updateLabel(label);
@@ -639,6 +742,108 @@ Future<void> _pickAndAttachPhoto(
   } catch (e) {
     if (context.mounted) toast(context, '获取照片失败：$e');
   }
+}
+
+/// 附件区（v3.57）：文档/音频等非照片附件，带说明；只删引用不删文件。
+Widget _attachmentSection(BuildContext context, MapLabel label,
+    List<Attachment> attachments, void Function(void Function()) setSt) {
+  String kindName(String k) => switch (k) {
+        'photo' => '照片',
+        'doc' => '文档',
+        'audio' => '录音',
+        _ => '其他',
+      };
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 8),
+      Row(children: [
+        Expanded(
+          child: Text('附件${attachments.isEmpty ? '' : ' ${attachments.length} 个'}（文档/录音等，带说明）',
+              style: const TextStyle(color: kTextSub, fontSize: 11)),
+        ),
+        TextButton.icon(
+          icon: const Icon(Icons.attach_file, size: 16, color: kAccent),
+          label: const Text('添加附件',
+              style: TextStyle(color: kAccent, fontSize: 12)),
+          onPressed: () async {
+            final picked = await FilePicker.platform.pickFiles();
+            if (picked == null || picked.files.isEmpty) return;
+            final f = picked.files.first;
+            var path = f.path;
+            if ((path == null || path.isEmpty) && f.bytes != null) {
+              final tmp = File('${Directory.systemTemp.path}/${f.name}');
+              await tmp.writeAsBytes(f.bytes!, flush: true);
+              path = tmp.path;
+            }
+            if (path == null || path.isEmpty) return;
+            final rel = await PhotoService.importFile(label.id, path);
+            if (rel == null) {
+              if (context.mounted) toast(context, '附件保存失败');
+              return;
+            }
+            attachments.add(Attachment(
+              file: rel,
+              kind: PhotoService.attachmentKind(f.name),
+              ts: DateTime.now().millisecondsSinceEpoch,
+            ));
+            setSt(() {});
+          },
+        ),
+      ]),
+      for (var i = 0; i < attachments.length; i++)
+        Row(children: [
+          const Icon(Icons.insert_drive_file_outlined,
+              color: kTextSub, size: 16),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '${kindName(attachments[i].kind)} · ${attachments[i].file}'
+              '${attachments[i].caption.isEmpty ? '' : ' · ${attachments[i].caption}'}',
+              style: const TextStyle(color: kTextMain, fontSize: 12),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.edit_note, color: kTextSub, size: 18),
+            tooltip: '编辑说明',
+            onPressed: () async {
+              final ctl =
+                  TextEditingController(text: attachments[i].caption);
+              String? cap;
+              await showDarkDialog(
+                context,
+                title: '附件说明',
+                width: 420,
+                content: TextField(
+                    controller: ctl,
+                    style: const TextStyle(color: kTextMain, fontSize: 14),
+                    decoration: dec('说明（如 竣工单扫描件）')),
+                actions: [
+                  darkTextBtn('取消', () => Navigator.pop(context),
+                      color: kTextSub),
+                  darkTextBtn('保存', () {
+                    cap = ctl.text.trim();
+                    Navigator.pop(context);
+                  }),
+                ],
+              );
+              if (cap != null) {
+                attachments[i].caption = cap!;
+                setSt(() {});
+              }
+            },
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.delete_outline, color: TokC.danger, size: 18),
+            tooltip: '移除附件（只删引用，不删文件）',
+            onPressed: () => setSt(() => attachments.removeAt(i)),
+          ),
+        ]),
+    ],
+  );
 }
 
 /// 照片大图查看（双指缩放/平移）。

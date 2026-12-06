@@ -273,6 +273,25 @@ class GeojsonExporter {
     if (l.topoParentId.isNotEmpty) props['topoParentId'] = l.topoParentId;
     if (l.cableSpec.isNotEmpty) props['cableSpec'] = l.cableSpec;
     if (l.cableCores > 0) props['cableCores'] = l.cableCores;
+    // v3.57 通信表单字段透传（附件只带元数据，二进制永不进文件）
+    if (l.poleHeightM > 0) props['poleHeightM'] = l.poleHeightM;
+    if (l.guyCount > 0) props['guyCount'] = l.guyCount;
+    if (l.guyKind.isNotEmpty) props['guyKind'] = l.guyKind;
+    if (l.jointModel.isNotEmpty) props['jointModel'] = l.jointModel;
+    if (l.jointCores > 0) props['jointCores'] = l.jointCores;
+    if (l.portTotal > 0) props['portTotal'] = l.portTotal;
+    if (l.portUsed > 0) props['portUsed'] = l.portUsed;
+    if (l.attachments.isNotEmpty) {
+      props['attachments'] = [
+        for (final a in l.attachments)
+          {
+            'file': a.file.split(RegExp(r'[\\/]')).last,
+            'kind': a.kind,
+            'caption': a.caption,
+            'ts': a.ts,
+          }
+      ];
+    }
   }
 
   /// `photos[]`：仅 basename（取 photoPaths 的最后一段；照片二进制永不进文件）。

@@ -39,6 +39,20 @@ class PhotoService {
   static Future<String> absPath(String relName) async =>
       '${(await dir()).path}/$relName';
 
+  /// 按扩展名推断附件类型（v3.57）：photo | doc | audio | other。
+  static String attachmentKind(String path) {
+    final ext = path.contains('.')
+        ? path.substring(path.lastIndexOf('.') + 1).toLowerCase()
+        : '';
+    const photo = {'jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'gif', 'bmp'};
+    const doc = {'pdf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'md', 'csv'};
+    const audio = {'mp3', 'm4a', 'wav', 'aac', 'ogg'};
+    if (photo.contains(ext)) return 'photo';
+    if (doc.contains(ext)) return 'doc';
+    if (audio.contains(ext)) return 'audio';
+    return 'other';
+  }
+
   static Future<void> deleteFile(String relName) async {
     try {
       final f = File('${(await dir()).path}/$relName');

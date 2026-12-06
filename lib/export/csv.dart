@@ -82,6 +82,18 @@ class CsvExporter {
           '${n.cableCores > 0 ? n.cableCores : ''},'
           '$concl\r\n');
     }
+    // v3.57：点级端口汇总（有值用点级值，无则不列；与上表分光比推算分开注明口径）
+    final portBoxes = [for (final n in all) if (n.src.portTotal > 0) n];
+    if (portBoxes.isNotEmpty) {
+      sb.write('\r\n箱体端口（点级表单口径，与上表分光比推算独立）\r\n');
+      sb.write('箱名,端口总数,已用端口,剩余端口,结论\r\n');
+      for (final n in portBoxes) {
+        final t = n.src.portTotal, u = n.src.portUsed;
+        final concl = u <= t ? '正常' : '超限！已用超过总数';
+        if (u > t) warnCount++;
+        sb.write('${_csvEscape(n.title)},$t,$u,${t - u > 0 ? t - u : 0},$concl\r\n');
+      }
+    }
     if (idx == 1) {
       throw Exception('拓扑树为空：请先在拓扑编辑里连接节点，或标记光交/分光箱/分纤盒');
     }
@@ -165,6 +177,30 @@ class CsvExporter {
     // ---- 4. 盘留 ----
     sb.write('\r\n【接头盘留】\r\n');
     sb.write('盘留合计(米),$slackTotal\r\n');
+    // ---- 5. 拉线与接头盒（v3.57 点级表单） ----
+    sb.write('\r\n【拉线与接头盒】\r\n');
+    final guyTotal = labels.fold(0, (s, l) => s + l.guyCount);
+    sb.write('拉线合计(条),$guyTotal\r\n');
+    final guyByKind = <String, int>{};
+    for (final l in labels) {
+      if (l.guyCount > 0) {
+        final k = l.guyKind.isEmpty ? '未注明类型' : l.guyKind;
+        guyByKind[k] = (guyByKind[k] ?? 0) + l.guyCount;
+      }
+    }
+    for (final e in guyByKind.entries) {
+      sb.write('拉线-${_csvEscape(e.key)},${e.value}\r\n');
+    }
+    final jointByModel = <String, int>{};
+    for (final l in labels) {
+      if (isJointLabel(l)) {
+        final k = l.jointModel.isEmpty ? '未注明型号' : l.jointModel;
+        jointByModel[k] = (jointByModel[k] ?? 0) + 1;
+      }
+    }
+    for (final e in jointByModel.entries) {
+      sb.write('接头盒-${_csvEscape(e.key)}(个),${e.value}\r\n');
+    }
     sb.write('口径说明,竣工光缆用量=丈量长度+接头盘留；分段长度优先取人工确认值\r\n');
 
     final dir = await LabelStore.instance.exportDir();
@@ -178,7 +214,8 @@ class CsvExporter {
   /// 工程量清单 CSV：按通信线路工程定额项归类，数量由现场打点自动统计。
   /// 口径参考 451 号文（技工 114 元/工日、辅助材料费率 0.3%），
   /// 具体以设计文件与竣工实测为准。
-  static Future<File> exportBoq(String name, List<MapLabel> labels) async {
+  /// BoQ 正文（纯函数，可单测）：不含文件 IO。
+  static String buildBoqBody(List<MapLabel> labels) {
     // 分段长度（按敷设方式）
     final kindLen = <int, double>{};
     for (final chain in buildLabelChains(labels)) {
@@ -205,10 +242,44 @@ class CsvExporter {
     row('光缆接续', '头', '${count('riser')}', '以引上点计，接头数量以设计/竣工为准');
     row('人孔', '个', '${count('manhole')}', '');
     row('手井', '个', '${count('handwell')}', '');
-    row('水泥杆（杆高以设计为准）', '根',
-        '${count('concrete')}', '8m/10m 分列需在名称中注明后人工拆分');
+    // v3.57：水泥杆按杆高自动分列（按实际填写值分组，未填单列）
+    final concreteByHeight = <String, int>{};
+    for (final l in labels.where((l) => l.typeId == 'concrete')) {
+      final k = l.poleHeightM > 0
+          ? '${l.poleHeightM.toStringAsFixed(l.poleHeightM % 1 == 0 ? 0 : 1)}m'
+          : '杆高未填';
+      concreteByHeight[k] = (concreteByHeight[k] ?? 0) + 1;
+    }
+    if (concreteByHeight.isEmpty) {
+      row('水泥杆', '根', '0', '');
+    } else {
+      final keys = concreteByHeight.keys.toList()
+        ..sort((a, b) {
+          if (a == '杆高未填') return 1;
+          if (b == '杆高未填') return -1;
+          return a.compareTo(b);
+        });
+      for (final k in keys) {
+        row('水泥杆 $k', '根', '${concreteByHeight[k]}',
+            k == '杆高未填' ? '在标签属性里填杆高后自动分列' : '');
+      }
+    }
     row('木杆', '根', '${count('wood')}', '');
     row('电力杆', '根', '${count('electric')}', '借杆挂缆需另行计列');
+    final guyTotal = labels.fold(0, (s, l) => s + l.guyCount);
+    if (guyTotal > 0) {
+      row('拉线', '条', '$guyTotal', '按杆点拉线条数合计，类型见材料统计');
+    }
+    final jointByModel = <String, int>{};
+    for (final l in labels) {
+      if (isJointLabel(l)) {
+        final k = l.jointModel.isEmpty ? '未注明型号' : l.jointModel;
+        jointByModel[k] = (jointByModel[k] ?? 0) + 1;
+      }
+    }
+    for (final e in jointByModel.entries) {
+      row('接头盒 ${e.key}', '个', '${e.value}', '');
+    }
     row('光缆交接箱', '个', '${count('crossbox')}', '');
     row('分光器（含箱体安装）', '个', '${count('splitterbox')}', '分光比分项见芯线占用表');
     row('分纤盒', '个', '${count('fiberbox')}', '');
@@ -218,10 +289,14 @@ class CsvExporter {
     sb.write('\r\n口径说明,工程量由滑洲云图现场打点自动统计；'
         '预算口径参考 451 号文：技工 114 元/工日、辅助材料费率 0.3%；'
         '最终以设计文件与竣工实测为准\r\n');
+    return sb.toString();
+  }
 
+  static Future<File> exportBoq(String name, List<MapLabel> labels) async {
+    final body = buildBoqBody(labels);
     final dir = await LabelStore.instance.exportDir();
     final f = File('${dir.path}/${sanitizeName(name)}_工程量清单.csv');
-    await robustWriteBytes(f, [0xEF, 0xBB, 0xBF, ...utf8.encode(sb.toString())]);
+    await robustWriteBytes(f, [0xEF, 0xBB, 0xBF, ...utf8.encode(body)]);
     return f;
   }
 

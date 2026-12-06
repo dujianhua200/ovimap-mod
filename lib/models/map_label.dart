@@ -71,6 +71,30 @@ class MapLabel {
   /// 竣工结算常用：杆位/箱体/隐患点拍照挂接，随点导出可溯源。
   List<String> photoPaths;
 
+  /// 杆高（米，0=未填）；BoQ 按杆高自动分列（v3.57）。
+  double poleHeightM;
+
+  /// 本杆拉线条数（0=无）。
+  int guyCount;
+
+  /// 拉线类型（自由文本，如 普通/撑杆/高桩，空=未填）。
+  String guyKind;
+
+  /// 接头盒型号（空=未填）。
+  String jointModel;
+
+  /// 接头盒芯数（0=未填）。
+  int jointCores;
+
+  /// 箱体端口总数（0=未设）。
+  int portTotal;
+
+  /// 箱体已用端口（0=未设；校验已用≤总数，超限提示不拦截）。
+  int portUsed;
+
+  /// 点级附件（v3.57）：元数据随工程同步，二进制不同步（与照片同口径）。
+  List<Attachment> attachments;
+
   MapLabel({
     String? id,
     this.typeId = 'pipe',
@@ -96,8 +120,17 @@ class MapLabel {
     this.cableSpec = '',
     this.cableCores = 0,
     List<String>? photoPaths,
+    this.poleHeightM = 0,
+    this.guyCount = 0,
+    this.guyKind = '',
+    this.jointModel = '',
+    this.jointCores = 0,
+    this.portTotal = 0,
+    this.portUsed = 0,
+    List<Attachment>? attachments,
   })  : id = id ?? _uuid(),
-        photoPaths = photoPaths ?? [];
+        photoPaths = photoPaths ?? [],
+        attachments = attachments ?? [];
 
   LabelType get type => LabelType.fromId(typeId);
 
@@ -137,6 +170,14 @@ class MapLabel {
         cableSpec: cableSpec,
         cableCores: cableCores,
         photoPaths: List<String>.from(photoPaths),
+        poleHeightM: poleHeightM,
+        guyCount: guyCount,
+        guyKind: guyKind,
+        jointModel: jointModel,
+        jointCores: jointCores,
+        portTotal: portTotal,
+        portUsed: portUsed,
+        attachments: [for (final a in attachments) a.clone()],
       );
 
   // ---- JSON（与旧版 Java 数据格式完全兼容） ----
@@ -166,6 +207,17 @@ class MapLabel {
     if (photoPaths.isNotEmpty) m['photoPaths'] = photoPaths;
     // 图标自定义色（0=默认，不落盘以减小体积）
     if (iconColor != 0) m['iconColor'] = iconColor;
+    // v3.57 通信表单字段：0/空不落盘，旧工程缺字段即默认值
+    if (poleHeightM > 0) m['poleHeightM'] = poleHeightM;
+    if (guyCount > 0) m['guyCount'] = guyCount;
+    if (guyKind.isNotEmpty) m['guyKind'] = guyKind;
+    if (jointModel.isNotEmpty) m['jointModel'] = jointModel;
+    if (jointCores > 0) m['jointCores'] = jointCores;
+    if (portTotal > 0) m['portTotal'] = portTotal;
+    if (portUsed > 0) m['portUsed'] = portUsed;
+    if (attachments.isNotEmpty) {
+      m['attachments'] = [for (final a in attachments) a.toJson()];
+    }
     return m;
   }
 
@@ -196,9 +248,64 @@ class MapLabel {
       photoPaths: (jo['photoPaths'] as List?)
           ?.map((e) => e.toString())
           .toList(),
+      poleHeightM: (jo['poleHeightM'] as num?)?.toDouble() ?? 0,
+      guyCount: (jo['guyCount'] as num?)?.toInt() ?? 0,
+      guyKind: (jo['guyKind'] as String?) ?? '',
+      jointModel: (jo['jointModel'] as String?) ?? '',
+      jointCores: (jo['jointCores'] as num?)?.toInt() ?? 0,
+      portTotal: (jo['portTotal'] as num?)?.toInt() ?? 0,
+      portUsed: (jo['portUsed'] as num?)?.toInt() ?? 0,
+      attachments: (jo['attachments'] as List?)
+          ?.whereType<Map>()
+          .map((e) => Attachment.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
     );
   }
 }
+
+/// 点级附件（v3.57）：文件存应用文档目录（与照片同目录口径），
+/// 这里只存相对文件名与元数据；二进制不参与云同步，元数据随工程同步。
+class Attachment {
+  /// 相对文件名（存于 photos/ 目录，与照片同口径）。
+  String file;
+
+  /// 类型：photo | doc | audio | other。
+  String kind;
+
+  /// 说明（如「杆基坑深1.6m」「竣工单扫描件」）。
+  String caption;
+
+  /// 毫秒时间戳。
+  int ts;
+
+  Attachment({required this.file, this.kind = 'other', this.caption = '', this.ts = 0});
+
+  Attachment clone() =>
+      Attachment(file: file, kind: kind, caption: caption, ts: ts);
+
+  Map<String, dynamic> toJson() => {
+        'file': file,
+        'kind': kind,
+        'caption': caption,
+        'ts': ts,
+      };
+
+  factory Attachment.fromJson(Map<String, dynamic> jo) => Attachment(
+        file: (jo['file'] as String?) ?? '',
+        kind: (jo['kind'] as String?) ?? 'other',
+        caption: (jo['caption'] as String?) ?? '',
+        ts: (jo['ts'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// 杆类点（role=5：水泥杆/木杆/电力杆及图例杆符号）——杆高/拉线表单适用。
+bool isPoleLabel(MapLabel l) => l.type.role == 5;
+
+/// 接头盒类点（图例名含「接头」，与 isStandalone 名字判定同惯例）。
+bool isJointLabel(MapLabel l) => l.type.name.contains('接头');
+
+/// 箱体类点（shape=box：分纤盒/分光器箱/交接箱/ONU 箱等）——端口表单适用。
+bool isBoxLabel(MapLabel l) => l.type.isBox;
 
 /// 该点是否参与连线（非文字、非独立个体；'none' 作为隐形连接点参与）。
 bool isLineMember(MapLabel l) =>
