@@ -105,21 +105,74 @@ class TrackToRoute {
     return out;
   }
 
+  /// 沿折线按给定档距序列重采样：返回 `[[lat, lon], ...]` 含首末点，
+  /// 档距序列和应 ≈ 折线总长（[PoleSpacing.plan] 保证）。
+  static List<List<double>> resampleBySpacings(
+      List<MapLabel> pts, List<double> spacings) {
+    if (pts.isEmpty) return const [];
+    final out = <List<double>>[
+      [pts.first.lat, pts.first.lon]
+    ];
+    if (pts.length == 1 || spacings.isEmpty) return out;
+    var segIdx = 0; // 当前档距下标
+    var need = spacings[0]; // 距下一杆还差多少米
+    for (var i = 1; i < pts.length && segIdx < spacings.length; i++) {
+      final a = pts[i - 1], b = pts[i];
+      var segLen = GeoUtil.haversine(a.lat, a.lon, b.lat, b.lon);
+      if (segLen < 1e-9) continue;
+      final brg = RouteLayout.bearingDeg(a.lat, a.lon, b.lat, b.lon);
+      var walked = 0.0; // 本小段内已走
+      while (need <= segLen - walked && segIdx < spacings.length) {
+        walked += need;
+        out.add(RouteLayout.destination(a.lat, a.lon, brg, walked));
+        segIdx++;
+        if (segIdx < spacings.length) need = spacings[segIdx];
+      }
+      need -= segLen - walked;
+    }
+    final last = pts.last;
+    final tail = out.last;
+    final tailDist = GeoUtil.haversine(tail[0], tail[1], last.lat, last.lon);
+    if (tailDist > 0.5) {
+      out.add([last.lat, last.lon]);
+    } else if (tailDist > 1e-6) {
+      // 档距取整造成的厘米级差：末杆直接吸附到轨迹终点，不多落一杆。
+      out[out.length - 1] = [last.lat, last.lon];
+    }
+    return out;
+  }
+
   /// 轨迹 → 杆路点链。
   ///
   /// [trackPts] 为轨迹点（typeId='track' 亦可，只取坐标与顺序）；
   /// [spacingM] 平均档距；[simplifyTolM] 抽稀容差（米，0=不抽稀）；
-  /// [typeId] 落杆类型（默认水泥杆）；生成点同属一个新线组，
-  /// seq 从 1 连续编号，distanceM 预填本段计算距离（可人工改）。
+  /// [typeId] 落杆标签类型（默认水泥杆）；生成点同属一个新线组，
+  /// seq 从 1 连续编号，distanceM 预填本段距离（可人工改）。
+  ///
+  /// 随意布杆：[randomMinM]/[randomMaxM] 非空时每段档距在范围内随机
+  /// 取、按 [decimals] 位小数取整，distanceM 写抽中的档距值本身
+  /// （显示数值严格落在范围内）；末段口径见 [PoleSpacing.plan]。
   static List<MapLabel> toPoles(
     List<MapLabel> trackPts, {
     double spacingM = 50,
     double simplifyTolM = 5,
     String typeId = 'concrete',
+    double? randomMinM,
+    double? randomMaxM,
+    int decimals = 0,
+    math.Random? random,
   }) {
     if (trackPts.length < 2) return const [];
     final cleaned = simplify(trackPts, simplifyTolM);
-    final pts = resample(cleaned, spacingM);
+    List<List<double>> pts;
+    List<double>? spacings;
+    if (randomMinM != null && randomMaxM != null) {
+      spacings = PoleSpacing.plan(polylineLength(cleaned), randomMinM,
+          randomMaxM, decimals, random);
+      pts = resampleBySpacings(cleaned, spacings);
+    } else {
+      pts = resample(cleaned, spacingM);
+    }
     if (pts.length < 2) return const [];
     final gid = MapLabel().id;
     final poles = <MapLabel>[];
@@ -131,8 +184,10 @@ class TrackToRoute {
         lon: pts[i][1],
       )..lineGroupId = gid;
       if (i > 0) {
-        p.distanceM = GeoUtil.haversine(
-            pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+        p.distanceM = (spacings != null && i - 1 < spacings.length)
+            ? spacings[i - 1]
+            : GeoUtil.haversine(
+                pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
       }
       poles.add(p);
     }

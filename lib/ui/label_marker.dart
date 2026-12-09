@@ -35,7 +35,7 @@ class LabelSymbol extends StatelessWidget {
   /// v3.13 鐢?28 缂╁埌 **18**锛氱敤鎴峰弽棣?鍦板浘鏍囩澶ぇ"銆?
   /// 娉ㄦ剰锛氳繖鍙奖鍝?*灞忓箷娓叉煋**锛涘鍑虹殑 DXF 鍥惧潡灏哄鐢?
   /// `DxfExporter` 鐙珛鎺у埗锛?:1 鎻掑叆锛屼笌鐢ㄦ埛鎻掍欢涓€鑷达級锛屼袱鑰呬簰涓嶅奖鍝嶃€?
-  static const double symbolSize = 18;
+  static const double symbolSize = 9; // v3.57.1 用户反馈仍太大，再缩小一半（18→9）
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +57,7 @@ class LabelSymbol extends StatelessWidget {
     if (lt.id == 'text') {
       final txt = label.name.trim().isNotEmpty ? label.name.trim() : label.note;
       if (txt.isEmpty) return const SizedBox.shrink();
-      return _OutlinedText(txt, 12 * scale);
+      return _OutlinedText(txt, 8 * scale);
     }
 
     final disp = label.name.trim().isNotEmpty
@@ -103,7 +103,7 @@ class LabelSymbol extends StatelessWidget {
                 left: -70,
                 right: -70,
                 child: Center(
-                  child: _OutlinedText(label.name.trim(), 8.0 * scale),
+                  child: _OutlinedText(label.name.trim(), 6.0 * scale),
                 ),
               ),
           ],
@@ -133,7 +133,7 @@ class LabelSymbol extends StatelessWidget {
               left: -70,
               right: -70,
               child: Center(
-                child: _OutlinedText(label.name.trim(), 8.0 * scale),
+                child: _OutlinedText(label.name.trim(), 6.0 * scale),
               ),
             ),
         ],
@@ -373,7 +373,7 @@ class SegTextPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     for (final it in items) {
       final style =
-          const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold);
+          const TextStyle(fontSize: 8.5, fontWeight: FontWeight.bold);
       final tp = TextPainter(
         text: TextSpan(text: it.text, style: style.copyWith(color: Colors.white)),
         textDirection: TextDirection.ltr,

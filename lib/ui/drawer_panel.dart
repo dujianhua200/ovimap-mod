@@ -426,7 +426,7 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
                   if (m.kind == 'track')
                     PopupMenuItem(
                         value: 'track2route',
-                        child: _mi(Icons.route, '转为杆路（自动布杆）')),
+                        child: _mi(Icons.route, '转为杆路（随意布杆）')),
                   const PopupMenuItem(
                       value: 'sync_project',
                       child: _mi(Icons.cloud_sync, '同步该工程')),

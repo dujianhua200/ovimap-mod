@@ -1282,15 +1282,34 @@ class AppState extends ChangeNotifier {
     required double spacingM,
     required String typeId,
     required String prefix,
+    // 随意布杆：两者非空时档距在 [randomMinM, randomMaxM] 内随机取，
+    // 按 decimals 位小数取整，段距写抽中值本身。
+    double? randomMinM,
+    double? randomMaxM,
+    int decimals = 0,
   }) {
-    final pts = RouteLayout.autoPoles(
-      startLat: sLat,
-      startLon: sLon,
-      endLat: eLat,
-      endLon: eLon,
-      // 防御 NaN / Infinity / 非正档距，兜底为默认 50m。
-      spacingM: (spacingM.isFinite && spacingM > 0) ? spacingM : 50,
-    );
+    List<List<double>> pts;
+    List<double>? spacings;
+    if (randomMinM != null && randomMaxM != null) {
+      (pts, spacings) = RouteLayout.autoPolesRandom(
+        startLat: sLat,
+        startLon: sLon,
+        endLat: eLat,
+        endLon: eLon,
+        minM: randomMinM,
+        maxM: randomMaxM,
+        decimals: decimals,
+      );
+    } else {
+      pts = RouteLayout.autoPoles(
+        startLat: sLat,
+        startLon: sLon,
+        endLat: eLat,
+        endLon: eLon,
+        // 防御 NaN / Infinity / 非正档距，兜底为默认 50m。
+        spacingM: (spacingM.isFinite && spacingM > 0) ? spacingM : 50,
+      );
+    }
     if (pts.isEmpty) return 0;
     pushUndoSnapshot(); // 布杆 = 破坏性操作，先压快照（一次撤销）
     final gid = MapLabel().id; // 本次布杆独立成一条新线组
@@ -1313,6 +1332,9 @@ class AppState extends ChangeNotifier {
         l.segKind = defSegKind;
         l.segCable = defSegCable;
         l.slackM = defSlackM;
+      }
+      if (spacings != null && i > 0 && i - 1 < spacings.length) {
+        l.distanceM = spacings[i - 1];
       }
       l.name = '$pfx-${startNo + i}';
       labels.add(l);
@@ -1861,10 +1883,19 @@ class AppState extends ChangeNotifier {
   /// 轨迹转杆路（v3.56）：把一条已保存的轨迹收藏按档距转成杆路工程
   /// （新收藏，kind=label，原轨迹保留）。成功返回新工程 id，失败返回 null。
   Future<String?> convertTrackToRoute(String trackCid,
-      {double spacingM = 50}) async {
+      {double spacingM = 50,
+      String typeId = 'concrete',
+      double? randomMinM,
+      double? randomMaxM,
+      int decimals = 0}) async {
     final pts = await store.loadCollection(trackCid);
     if (pts.length < 2) return null;
-    final poles = TrackToRoute.toPoles(pts, spacingM: spacingM);
+    final poles = TrackToRoute.toPoles(pts,
+        spacingM: spacingM,
+        typeId: typeId,
+        randomMinM: randomMinM,
+        randomMaxM: randomMaxM,
+        decimals: decimals);
     if (poles.length < 2) return null;
     final srcName = await store.loadCollectionName(trackCid);
     final cid = await store.finishCollection(

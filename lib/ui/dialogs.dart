@@ -344,6 +344,8 @@ Future<void> showLabelProperties(
   final portUsedCtl =
       TextEditingController(text: label.portUsed > 0 ? '${label.portUsed}' : '');
   var attachments = [for (final a in label.attachments) a.clone()];
+  // 单点标签颜色（RGB，0=跟随类型/全局设置；与桌面右键菜单同口径）
+  var iconColor = label.iconColor;
 
   await showDarkDialog(
     context,
@@ -363,6 +365,59 @@ Future<void> showLabelProperties(
                 controller: noteCtl,
                 style: const TextStyle(color: kTextMain, fontSize: 14),
                 decoration: dec('备注')),
+            const SizedBox(height: 8),
+            const Text('此点标签颜色（只改这一个点）',
+                style: TextStyle(color: kTextSub, fontSize: 11)),
+            const SizedBox(height: 4),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final e in const <String, int>{
+                '跟随默认': 0,
+                '大红': 0xD32F2F,
+                '橙色': 0xEF6C00,
+                '金黄': 0xF9A825,
+                '草绿': 0x2E7D32,
+                '青色': 0x00838F,
+                '宝蓝': 0x1565C0,
+                '紫色': 0x6A1B9A,
+                '玫红': 0xAD1457,
+                '纯黑': 0x000000,
+                '纯白': 0xFFFFFF,
+              }.entries)
+                InkWell(
+                  onTap: () => setSt(() => iconColor = e.value),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: TokC.field,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: iconColor == e.value ? kAccent : TokC.divider,
+                        width: iconColor == e.value ? 1.6 : 0.6,
+                      ),
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Container(
+                        width: 13,
+                        height: 13,
+                        decoration: BoxDecoration(
+                          color: e.value == 0
+                              ? const Color(0xFFB0BEC5)
+                              : Color(e.value | 0xFF000000),
+                          shape: BoxShape.circle,
+                          border:
+                              Border.all(color: const Color(0x33000000)),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(e.key,
+                          style: const TextStyle(
+                              color: kTextMain, fontSize: 11)),
+                    ]),
+                  ),
+                ),
+            ]),
             _photoStripSection(context, st, label, photos, setSt),
             if (label.seq > 1) ...[
               const SizedBox(height: 8),
@@ -589,6 +644,7 @@ Future<void> showLabelProperties(
         label.portTotal = int.tryParse(portTotalCtl.text.trim()) ?? 0;
         label.portUsed = int.tryParse(portUsedCtl.text.trim()) ?? 0;
         label.attachments = attachments;
+        label.iconColor = iconColor;
         if (label.portTotal > 0 && label.portUsed > label.portTotal) {
           toast(context, '提示：已用端口超过端口总数，已保存，请核对');
         }

@@ -1305,7 +1305,7 @@ class _LeftPanelState extends State<LeftPanel> {
   List<PopupMenuEntry<String>> _itemMenuEntriesFor(CollectionMeta m) => [
         if (m.kind == 'track')
           const PopupMenuItem(
-              value: 'track2route', height: 34, child: Text('转为杆路（自动布杆）')),
+              value: 'track2route', height: 34, child: Text('转为杆路（随意布杆）')),
         if (_selected.isNotEmpty)
           PopupMenuItem(
               value: 'del_sel',

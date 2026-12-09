@@ -1,45 +1,37 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../services/store.dart';
 import '../state/app_state.dart';
 import 'dialogs.dart';
+import 'pole_place_settings.dart';
 
-/// 轨迹转杆路对话框（v3.56）：输入平均档距 → 按轨迹折线等距落杆，
-/// 生成一个新的杆路工程（原轨迹保留）。落杆后可在地图上逐杆微调。
+/// 轨迹转杆路对话框（v3.56，v3.57.1 加随意布杆）：沿轨迹折线落杆，
+/// 生成一个新的杆路工程（原轨迹保留）。档距可等距或在范围内随机，
+/// 标签类型自选；落杆后可在地图上逐杆微调。
 Future<void> showTrackConvertDialog(
     BuildContext context, AppState st, CollectionMeta m) async {
-  final ctl = TextEditingController(text: '50');
-  double? spacing;
+  final opts = PolePlaceOptions();
+  var confirmed = false;
   await showDarkDialog(
     context,
-    title: '轨迹转杆路',
+    title: '轨迹转杆路（布杆）',
     width: 420,
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '沿「${m.name}」轨迹按平均档距自动落杆，生成新的杆路工程（原轨迹保留）。\n'
-          '轨迹会先抽稀去抖动；落杆后逐杆位置可再手工调整。',
-          style: const TextStyle(color: kTextSub, fontSize: 13, height: 1.5),
-        ),
-        const SizedBox(height: 14),
-        TextField(
-          controller: ctl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+    content: StatefulBuilder(
+      builder: (ctx, setSt) => SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '沿「${m.name}」轨迹自动落杆，生成新的杆路工程（原轨迹保留）。\n'
+              '轨迹会先抽稀去抖动；随意布杆每段档距在范围内随机取；落杆后逐杆位置可再手工调整。',
+              style: const TextStyle(color: kTextSub, fontSize: 13, height: 1.5),
+            ),
+            const SizedBox(height: 14),
+            PolePlaceSettings(opts: opts, setSt: setSt),
           ],
-          style: const TextStyle(color: kTextMain),
-          decoration: const InputDecoration(
-            labelText: '平均档距（米）',
-            labelStyle: TextStyle(color: kTextSub),
-            hintText: '如 50',
-            hintStyle: TextStyle(color: kTextHint),
-          ),
         ),
-      ],
+      ),
     ),
     actions: [
       TextButton(
@@ -48,17 +40,25 @@ Future<void> showTrackConvertDialog(
       ),
       FilledButton(
         onPressed: () {
-          final v = double.tryParse(ctl.text.trim());
-          if (v == null || v <= 0) return;
-          spacing = v;
+          final err = opts.validate();
+          if (err != null) {
+            toast(context, err);
+            return;
+          }
+          confirmed = true;
           Navigator.pop(context);
         },
         child: const Text('开始转换'),
       ),
     ],
   );
-  if (spacing == null || !context.mounted) return;
-  final cid = await st.convertTrackToRoute(m.id, spacingM: spacing!);
+  if (!confirmed || !context.mounted) return;
+  final cid = await st.convertTrackToRoute(m.id,
+      spacingM: opts.spacing,
+      typeId: opts.typeId,
+      randomMinM: opts.randomMin,
+      randomMaxM: opts.randomMax,
+      decimals: opts.decimals);
   if (!context.mounted) return;
   toast(context, cid == null ? '轨迹点太少，转换失败' : '已生成杆路工程，可在收藏夹打开调整');
 }

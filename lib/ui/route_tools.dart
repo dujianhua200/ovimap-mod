@@ -6,7 +6,7 @@ import '../models/map_label.dart';
 import '../models/project_template.dart';
 import '../state/app_state.dart';
 import 'dialogs.dart';
-import 'design_tokens.dart';
+import 'pole_place_settings.dart';
 
 /// 常用档距自动布杆对话框：起止点默认取草稿末链首尾（可手输经纬度），
 /// 档距默认 50m，前缀默认当前编号前缀，杆型默认取当前符号/模板。
@@ -23,20 +23,20 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
   }
   final startCtl = TextEditingController(text: defStart);
   final endCtl = TextEditingController(text: defEnd);
-  final spaceCtl = TextEditingController(text: '50');
   final prefixCtl = TextEditingController(text: st.numPrefix);
-  var typeId = st.curType.id;
+  final opts = PolePlaceOptions(typeId: st.curType.id);
 
   await showDarkDialog(
     context,
-    title: '自动布杆（等距）',
+    title: '布杆（随意 / 等距）',
     content: StatefulBuilder(
       builder: (ctx, setSt) => SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('两点直线等距布杆，含起点与终点；结果可「撤销」，落点可再拖动微调。',
+            const Text(
+                '两点直线布杆，含起点与终点；随意布杆每段档距在范围内随机取。结果可「撤销」，落点可再拖动微调。',
                 style: TextStyle(color: kTextSub, fontSize: 11)),
             const SizedBox(height: 8),
             TextField(
@@ -49,45 +49,12 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
                 style: const TextStyle(color: kTextMain, fontSize: 13),
                 decoration: dec('终点 纬度,经度')),
             const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: TextField(
-                    controller: spaceCtl,
-                    keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true),
-                    style: const TextStyle(color: kTextMain, fontSize: 14),
-                    decoration: dec('平均档距(米)')),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                    controller: prefixCtl,
-                    style: const TextStyle(color: kTextMain, fontSize: 14),
-                    decoration: dec('编号前缀')),
-              ),
-            ]),
+            TextField(
+                controller: prefixCtl,
+                style: const TextStyle(color: kTextMain, fontSize: 14),
+                decoration: dec('编号前缀')),
             const SizedBox(height: 10),
-            const Text('杆型', style: TextStyle(color: kTextSub, fontSize: 11)),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final t in LabelType.all.where((t) =>
-                    !const ['text', 'track', 'none', 'area'].contains(t.id)))
-                  ChoiceChip(
-                    label: Text(t.name,
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: typeId == t.id ? Colors.black : kTextMain)),
-                    selected: typeId == t.id,
-                    selectedColor: kAccent,
-                    backgroundColor: TokC.field,
-                    side: BorderSide.none,
-                    onSelected: (_) => setSt(() => typeId = t.id),
-                  ),
-              ],
-            ),
+            PolePlaceSettings(opts: opts, setSt: setSt),
           ],
         ),
       ),
@@ -101,10 +68,9 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
           toast(context, '起止坐标格式不对（纬度,经度）');
           return;
         }
-        final sp = double.tryParse(spaceCtl.text.trim()) ?? 50;
-        // 防御 NaN / Infinity / 非正档距（NaN<=0 为 false，单靠 <=0 拦不住）。
-        if (!sp.isFinite || sp <= 0) {
-          toast(context, '档距需为正数');
+        final err = opts.validate();
+        if (err != null) {
+          toast(context, err);
           return;
         }
         final pfx = prefixCtl.text.trim();
@@ -114,9 +80,12 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
           sLon: s[1],
           eLat: e[0],
           eLon: e[1],
-          spacingM: sp,
-          typeId: typeId,
+          spacingM: opts.spacing,
+          typeId: opts.typeId,
           prefix: pfx.isEmpty ? st.numPrefix : pfx,
+          randomMinM: opts.randomMin,
+          randomMaxM: opts.randomMax,
+          decimals: opts.decimals,
         );
         toast(context, '已布 $cnt 基杆（可点「撤销」回退）');
       }),

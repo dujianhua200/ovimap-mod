@@ -769,7 +769,7 @@ class _HomePageState extends State<HomePage> {
                     color: kAccent, onTap: () => _batchMenu(st)),
               ),
               Expanded(
-                child: _modeChip('自动布杆',
+                child: _modeChip('随意布杆',
                     color: kGreen, onTap: () => showAutoPoleDialog(context, st)),
               ),
             ],
