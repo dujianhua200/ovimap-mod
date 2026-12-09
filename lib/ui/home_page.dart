@@ -762,18 +762,42 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(height: 4),
           // 批量 / 布杆行（P0-2 / P0-5）
-          Row(
-            children: [
-              Expanded(
-                child: _modeChip('批量编辑',
-                    color: kAccent, onTap: () => _batchMenu(st)),
-              ),
-              Expanded(
-                child: _modeChip('随意布杆',
-                    color: kGreen, onTap: () => showAutoPoleDialog(context, st)),
-              ),
-            ],
-          ),
+          if (st.autoRouteActive)
+            Row(
+              children: [
+                Expanded(
+                  child: _modeChip(
+                      '自动杆路中（已落 ${st.autoRoutePoleCount} 基，点方向终点）',
+                      color: kGreen,
+                      onTap: () {}),
+                ),
+                Expanded(
+                  child: _modeChip('完成', color: kAccent, onTap: () {
+                    st.endAutoRoute();
+                    toast(context, '自动杆路完成，共 ${st.autoRoutePoleCount} 基');
+                  }),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: _modeChip('批量编辑',
+                      color: kAccent, onTap: () => _batchMenu(st)),
+                ),
+                Expanded(
+                  child: _modeChip('随意布杆',
+                      color: kGreen,
+                      onTap: () => showAutoPoleDialog(context, st)),
+                ),
+                Expanded(
+                  child: _modeChip('自动杆路',
+                      color: kGreen,
+                      onTap: () => showAutoRouteDialog(context, st)),
+                ),
+              ],
+            ),
         ],
       ),
     );

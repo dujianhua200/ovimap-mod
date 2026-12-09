@@ -5,6 +5,7 @@ import '../../sync/sync_controller.dart';
 import '../../sync/sync_models.dart';
 import '../design_tokens.dart';
 import '../dialogs.dart';
+import '../route_tools.dart';
 import 'symbol_library.dart';
 
 /// 桌面工具栏（架构文档 §3.2 / T11）。
@@ -111,6 +112,18 @@ class Toolbar extends StatelessWidget {
               onTap: onTopo),
           _measureBtn(context),
           _btn(Icons.route, tooltip: '轨迹记录', onTap: onTrack),
+          _btn(Icons.timeline,
+              tooltip: st.autoRouteActive
+                  ? '自动杆路中（已落 ${st.autoRoutePoleCount} 基）— 点此完成'
+                  : '自动杆路（随意画：点方向自动补杆）',
+              active: st.autoRouteActive, onTap: () {
+            if (st.autoRouteActive) {
+              st.endAutoRoute();
+              toast(context, '自动杆路完成，共 ${st.autoRoutePoleCount} 基');
+            } else {
+              showAutoRouteDialog(context, st);
+            }
+          }),
           _btn(Icons.my_location, tooltip: '定位', onTap: onLocate),
           _sep(),
           _btn(Icons.save_outlined,

@@ -161,6 +161,15 @@ class _MapCanvasState extends State<MapCanvas> {
   }
 
   void _onTap(TapPosition tap, LatLng point) {
+    // 自动杆路（随意画）：点按即方向终点，段间自动补杆。
+    if (st.autoRouteActive) {
+      final added = st.autoRouteTapDisp(point.latitude, point.longitude);
+      if (added > 0 && context.mounted) {
+        toast(context,
+            st.autoRoutePoleCount <= 1 ? '已落起点，继续点方向终点' : '已自动补 $added 基杆（共 ${st.autoRoutePoleCount} 基）');
+      }
+      return;
+    }
     // 标记模式最高优先（任何模式下点地图都只落独立标记，自动存根目录「标记」）。
     if (st.markMode) {
       final w = st.toWgs(point.latitude, point.longitude);

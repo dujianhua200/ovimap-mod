@@ -146,6 +146,59 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
   );
 }
 
+/// 自动杆路设置对话框（v3.57.3）：设间距范围/小数位/标签类型后进入
+/// 随意画模式——点起点，再逐次点方向终点，段间自动补杆，
+/// 转角 >30° 的杆自动加拉线；点「完成」结束。
+Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
+  final opts = PolePlaceOptions(typeId: st.curType.id)..random = true;
+  final prefixCtl = TextEditingController(text: st.numPrefix);
+  await showDarkDialog(
+    context,
+    title: '自动杆路',
+    content: StatefulBuilder(
+      builder: (ctx, setSt) => SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+                '随意画：点起点，再逐次点方向终点，每段之间按下面范围随机间距自动补杆；转角大的杆自动加拉线。画完点「完成」。',
+                style: TextStyle(color: kTextSub, fontSize: 11, height: 1.5)),
+            const SizedBox(height: 8),
+            TextField(
+                controller: prefixCtl,
+                style: const TextStyle(color: kTextMain, fontSize: 14),
+                decoration: dec('编号前缀')),
+            const SizedBox(height: 10),
+            PolePlaceSettings(opts: opts, setSt: setSt),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      darkTextBtn('取消', () => Navigator.pop(context), color: kTextSub),
+      darkTextBtn('开始画', () {
+        // 自动杆路固定随机间距（范围即自动间距），忽略等距选项
+        opts.random = true;
+        final err = opts.validate();
+        if (err != null) {
+          toast(context, err);
+          return;
+        }
+        Navigator.pop(context);
+        st.startAutoRoute(
+          minM: opts.randomMin!,
+          maxM: opts.randomMax!,
+          decimals: opts.decimals,
+          typeId: opts.typeId,
+          prefix: prefixCtl.text.trim(),
+        );
+        toast(context, '自动杆路：先点起点，再逐次点方向终点');
+      }),
+    ],
+  );
+}
+
 /// 工程模板对话框：预置"架空光缆 / 管道光缆 / 箱体配线"，点选即套用。
 /// 模板只设置"默认值"（新增点沿用），不回溯已有点。
 Future<void> showTemplateDialog(BuildContext context, AppState st) async {

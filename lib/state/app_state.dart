@@ -1391,6 +1391,124 @@ class AppState extends ChangeNotifier {
     return poles.length;
   }
 
+  // ================= 自动杆路（随意画，v3.57.3） =================
+  // 对标 CAD 杆路绘制「随意画+自动间距」：点起点，再逐次点方向终点，
+  // 每段之间按 [min,max] 随机间距自动补杆；转角 >30° 的杆自动加拉线。
+
+  bool autoRouteActive = false;
+  double autoRouteMinM = 40;
+  double autoRouteMaxM = 70;
+  int autoRouteDecimals = 0;
+  String autoRouteTypeId = 'concrete';
+  String _autoRouteGid = '';
+  String _autoRoutePrefix = '';
+  int _autoRouteCount = 0; // 本次已落杆数
+  double? _autoRouteLastBearing; // 上一段方位角（判转角用）
+
+  int get autoRoutePoleCount => _autoRouteCount;
+
+  void startAutoRoute({
+    required double minM,
+    required double maxM,
+    required int decimals,
+    required String typeId,
+    required String prefix,
+  }) {
+    autoRouteMinM = minM;
+    autoRouteMaxM = maxM;
+    autoRouteDecimals = decimals;
+    autoRouteTypeId = typeId;
+    _autoRoutePrefix = prefix.trim().isEmpty ? numPrefix : prefix.trim();
+    _autoRouteGid = MapLabel().id;
+    _autoRouteCount = 0;
+    _autoRouteLastBearing = null;
+    autoRouteActive = true;
+    mode = AppMode.edit;
+    pushUndoSnapshot(); // 整条自动杆路一次撤销
+    notifyListeners();
+  }
+
+  void endAutoRoute() {
+    autoRouteActive = false;
+    notifyListeners();
+  }
+
+  MapLabel _autoRoutePole(double lat, double lon, double? distM) {
+    var startNo = 1;
+    for (final e in labels) {
+      if (e.name.startsWith(_autoRoutePrefix)) startNo++;
+    }
+    final l = MapLabel(
+      typeId: autoRouteTypeId,
+      seq: labels.length + 1,
+      lat: lat,
+      lon: lon,
+      lineGroupId: _autoRouteGid,
+    );
+    if (distM != null) l.distanceM = distM;
+    if (defSegKind != 0 || defSegCable.isNotEmpty || defSlackM > 0) {
+      l.segKind = defSegKind;
+      l.segCable = defSegCable;
+      l.slackM = defSlackM;
+    }
+    l.name = '$_autoRoutePrefix-$startNo';
+    labels.add(l);
+    _autoRouteCount++;
+    return l;
+  }
+
+  /// 自动杆路点按（显示坐标）：首点落起点杆；后续每点为方向终点，
+  /// 与上一杆之间按随机间距自动补杆，终点必落杆。返回本次新增杆数。
+  int autoRouteTapDisp(double dispLat, double dispLon) {
+    final w = toWgs(dispLat, dispLon);
+    return autoRouteTapWgs(w[0], w[1]);
+  }
+
+  int autoRouteTapWgs(double lat, double lon) {
+    if (!autoRouteActive) return 0;
+    final chain = labels.where((l) => l.lineGroupId == _autoRouteGid).toList();
+    if (chain.isEmpty) {
+      _autoRoutePole(lat, lon, null);
+      _saveDraft();
+      notifyListeners();
+      return 1;
+    }
+    final last = chain.last;
+    final total = GeoUtil.haversine(last.lat, last.lon, lat, lon);
+    if (total < 1) return 0; // 点太近忽略，防误触叠杆
+    final bearing = RouteLayout.bearingDeg(last.lat, last.lon, lat, lon);
+    // 转角杆自动拉线（与 CAD 插件角度阈值 30° 同口径）
+    if (_autoRouteLastBearing != null) {
+      var diff = (bearing - _autoRouteLastBearing!).abs() % 360;
+      if (diff > 180) diff = 360 - diff;
+      if (diff > 30 && last.guyCount == 0) {
+        last.guyCount = 1;
+        if (last.guyKind.isEmpty) last.guyKind = '普通';
+      }
+    }
+    _autoRouteLastBearing = bearing;
+    final spacings = total <= autoRouteMaxM
+        ? [total]
+        : PoleSpacing.plan(
+            total, autoRouteMinM, autoRouteMaxM, autoRouteDecimals);
+    var added = 0;
+    var acc = 0.0;
+    for (var i = 0; i < spacings.length; i++) {
+      acc += spacings[i];
+      final isLast = i == spacings.length - 1;
+      final p = isLast
+          ? [lat, lon]
+          : RouteLayout.destination(last.lat, last.lon, bearing, acc);
+      final d = spacings[i];
+      final f = [1.0, 10.0, 100.0][autoRouteDecimals.clamp(0, 2)];
+      _autoRoutePole(p[0], p[1], (d * f).roundToDouble() / f);
+      added++;
+    }
+    _saveDraft();
+    notifyListeners();
+    return added;
+  }
+
   // ================= 收藏 =================
 
   Future<void> refreshCollections() async {
