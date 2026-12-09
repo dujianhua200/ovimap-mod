@@ -5,6 +5,7 @@ import '../models/label_type.dart';
 import '../models/map_label.dart';
 import '../models/project_template.dart';
 import '../state/app_state.dart';
+import 'design_tokens.dart';
 import 'dialogs.dart';
 import 'pole_place_settings.dart';
 
@@ -25,6 +26,10 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
   final endCtl = TextEditingController(text: defEnd);
   final prefixCtl = TextEditingController(text: st.numPrefix);
   final opts = PolePlaceOptions(typeId: st.curType.id);
+  // 路径来源：有手画链时默认沿折线分割（画一条 500 米轨迹→自动分杆），
+  // 也可以切回两点直线。
+  final hasChain = chains.isNotEmpty && chains.last.length >= 2;
+  var alongChain = hasChain;
 
   await showDarkDialog(
     context,
@@ -36,18 +41,52 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-                '两点直线布杆，含起点与终点；随意布杆每段档距在范围内随机取。结果可「撤销」，落点可再拖动微调。',
+                '随意布杆每段档距在范围内随机取。先在地图上画一条线（打点连线），再选「沿我画的线」自动分割成杆路；结果可「撤销」，落点可再拖动微调。',
                 style: TextStyle(color: kTextSub, fontSize: 11)),
             const SizedBox(height: 8),
-            TextField(
-                controller: startCtl,
-                style: const TextStyle(color: kTextMain, fontSize: 13),
-                decoration: dec('起点 纬度,经度（如 32.10,114.08）')),
-            const SizedBox(height: 8),
-            TextField(
-                controller: endCtl,
-                style: const TextStyle(color: kTextMain, fontSize: 13),
-                decoration: dec('终点 纬度,经度')),
+            const Text('路径', style: TextStyle(color: kTextSub, fontSize: 11)),
+            const SizedBox(height: 4),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              ChoiceChip(
+                label: Text(
+                    hasChain
+                        ? '沿我画的线（${chains.last.length}个点）'
+                        : '沿我画的线（先画一条线）',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: alongChain ? Colors.black : kTextMain)),
+                selected: alongChain,
+                selectedColor: kAccent,
+                backgroundColor: TokC.field,
+                side: BorderSide.none,
+                onSelected: hasChain
+                    ? (_) => setSt(() => alongChain = true)
+                    : null,
+              ),
+              ChoiceChip(
+                label: Text('两点直线',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: !alongChain ? Colors.black : kTextMain)),
+                selected: !alongChain,
+                selectedColor: kAccent,
+                backgroundColor: TokC.field,
+                side: BorderSide.none,
+                onSelected: (_) => setSt(() => alongChain = false),
+              ),
+            ]),
+            if (!alongChain) ...[
+              const SizedBox(height: 8),
+              TextField(
+                  controller: startCtl,
+                  style: const TextStyle(color: kTextMain, fontSize: 13),
+                  decoration: dec('起点 纬度,经度（如 32.10,114.08）')),
+              const SizedBox(height: 8),
+              TextField(
+                  controller: endCtl,
+                  style: const TextStyle(color: kTextMain, fontSize: 13),
+                  decoration: dec('终点 纬度,经度')),
+            ],
             const SizedBox(height: 8),
             TextField(
                 controller: prefixCtl,
@@ -62,18 +101,32 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
     actions: [
       darkTextBtn('取消', () => Navigator.pop(context), color: kTextSub),
       darkTextBtn('布杆', () {
-        final s = GeoUtil.parseCoordInput(startCtl.text);
-        final e = GeoUtil.parseCoordInput(endCtl.text);
-        if (s == null || e == null) {
-          toast(context, '起止坐标格式不对（纬度,经度）');
-          return;
-        }
         final err = opts.validate();
         if (err != null) {
           toast(context, err);
           return;
         }
         final pfx = prefixCtl.text.trim();
+        if (alongChain) {
+          Navigator.pop(context);
+          final cnt = st.placePolesAlongDraftChain(
+            spacingM: opts.spacing,
+            typeId: opts.typeId,
+            prefix: pfx.isEmpty ? st.numPrefix : pfx,
+            randomMinM: opts.randomMin,
+            randomMaxM: opts.randomMax,
+            decimals: opts.decimals,
+          );
+          toast(context,
+              cnt == 0 ? '没有可分割的线，先在地图上画一条线' : '已沿线布 $cnt 基杆（可点「撤销」回退）');
+          return;
+        }
+        final s = GeoUtil.parseCoordInput(startCtl.text);
+        final e = GeoUtil.parseCoordInput(endCtl.text);
+        if (s == null || e == null) {
+          toast(context, '起止坐标格式不对（纬度,经度）');
+          return;
+        }
         Navigator.pop(context);
         final cnt = st.autoPlacePoles(
           sLat: s[0],

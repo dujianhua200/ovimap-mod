@@ -1344,6 +1344,53 @@ class AppState extends ChangeNotifier {
     return pts.length;
   }
 
+  /// 沿手画折线随意布杆（v3.57.2）：把草稿里最后画的一条链当轨迹，
+  /// 按档距（等距或 [randomMinM, randomMaxM] 随机）分割落杆，
+  /// 新杆路作为一条新线组追加进草稿（原手画链保留，可一次撤销）。
+  /// 返回新落杆数；无可用链时返回 0。
+  int placePolesAlongDraftChain({
+    required double spacingM,
+    required String typeId,
+    required String prefix,
+    double? randomMinM,
+    double? randomMaxM,
+    int decimals = 0,
+  }) {
+    final chains = buildLabelChains(labels);
+    if (chains.isEmpty) return 0;
+    final path = chains.last;
+    if (path.length < 2) return 0;
+    final poles = TrackToRoute.toPoles(path,
+        spacingM: spacingM,
+        simplifyTolM: 0, // 手画折线不抽稀，拐点原样保留
+        typeId: typeId,
+        randomMinM: randomMinM,
+        randomMaxM: randomMaxM,
+        decimals: decimals);
+    if (poles.length < 2) return 0;
+    pushUndoSnapshot();
+    final pfx = prefix.trim().isEmpty ? numPrefix : prefix.trim();
+    var startNo = 1;
+    for (final e in labels) {
+      if (e.name.startsWith(pfx)) startNo++;
+    }
+    final base = labels.length;
+    for (var i = 0; i < poles.length; i++) {
+      final l = poles[i];
+      l.seq = base + i + 1;
+      if (defSegKind != 0 || defSegCable.isNotEmpty || defSlackM > 0) {
+        l.segKind = defSegKind;
+        l.segCable = defSegCable;
+        l.slackM = defSlackM;
+      }
+      l.name = '$pfx-${startNo + i}';
+      labels.add(l);
+    }
+    _saveDraft();
+    notifyListeners();
+    return poles.length;
+  }
+
   // ================= 收藏 =================
 
   Future<void> refreshCollections() async {

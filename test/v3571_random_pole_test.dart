@@ -91,6 +91,34 @@ void main() {
     });
   });
 
+  test('手画约500米折线分割为40~70杆路（v3.57.2 沿线布杆口径）', () {
+    // L 形折线：北行约300m + 东行约200m，拐点保留（不抽稀）
+    final path = <MapLabel>[
+      MapLabel(typeId: 'concrete', seq: 1, lat: 32.0, lon: 114.0)
+        ..lineGroupId = 'g1',
+      MapLabel(typeId: 'concrete', seq: 2, lat: 32.0027, lon: 114.0)
+        ..lineGroupId = 'g1',
+      MapLabel(typeId: 'concrete', seq: 3, lat: 32.0027, lon: 114.0021)
+        ..lineGroupId = 'g1',
+    ];
+    final total = TrackToRoute.polylineLength(path);
+    expect(total, inInclusiveRange(450, 550));
+    final poles = TrackToRoute.toPoles(path,
+        simplifyTolM: 0,
+        typeId: 'concrete',
+        randomMinM: 40,
+        randomMaxM: 70,
+        decimals: 0,
+        random: math.Random(5));
+    // 500m / 40~70 → 8~13 段 → 9~14 基
+    expect(poles.length, inInclusiveRange(9, 14));
+    for (var i = 1; i < poles.length; i++) {
+      expect(poles[i].distanceM, inInclusiveRange(40, 110));
+    }
+    expect(poles.first.lat, 32.0);
+    expect(poles.last.lon, closeTo(114.0021, 1e-9));
+  });
+
   test('地图标签符号尺寸已缩小一半（18→9）', () {
     expect(LabelSymbol.symbolSize, 9);
   });
