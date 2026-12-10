@@ -44,8 +44,20 @@ class PolePlaceOptions {
 class PolePlaceSettings extends StatelessWidget {
   final PolePlaceOptions opts;
   final void Function(void Function()) setSt;
+
+  /// 限定可选标签类型（id, 显示名）；null=全部。自动杆路只给
+  /// gl00311111111 与原有人井两个（用户 2026-12-10 定）。
+  final List<(String, String)>? typeChoices;
+
+  /// 隐藏「布杆方式」行（自动杆路固定随机间距）。
+  final bool hideMode;
+
   const PolePlaceSettings(
-      {super.key, required this.opts, required this.setSt});
+      {super.key,
+      required this.opts,
+      required this.setSt,
+      this.typeChoices,
+      this.hideMode = false});
 
   Widget _chip(String text, bool selected, VoidCallback onTap) {
     return ChoiceChip(
@@ -76,15 +88,17 @@ class PolePlaceSettings extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('布杆方式', style: TextStyle(color: kTextSub, fontSize: 11)),
-        const SizedBox(height: 4),
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          _chip('随意布杆（随机档距）', opts.random,
-              () => setSt(() => opts.random = true)),
-          _chip('等距布杆', !opts.random,
-              () => setSt(() => opts.random = false)),
-        ]),
-        const SizedBox(height: 8),
+        if (!hideMode) ...[
+          const Text('布杆方式', style: TextStyle(color: kTextSub, fontSize: 11)),
+          const SizedBox(height: 4),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            _chip('随意布杆（随机档距）', opts.random,
+                () => setSt(() => opts.random = true)),
+            _chip('等距布杆', !opts.random,
+                () => setSt(() => opts.random = false)),
+          ]),
+          const SizedBox(height: 8),
+        ],
         if (opts.random) ...[
           Row(children: [
             Expanded(child: _numField(opts.minCtl, '最小档距(米)')),
@@ -110,12 +124,18 @@ class PolePlaceSettings extends StatelessWidget {
         Wrap(
           spacing: 6,
           runSpacing: 6,
-          children: [
-            for (final t in LabelType.all.where((t) =>
-                !const ['text', 'track', 'none', 'area'].contains(t.id)))
-              _chip(t.name, opts.typeId == t.id,
-                  () => setSt(() => opts.typeId = t.id)),
-          ],
+          children: typeChoices != null
+              ? [
+                  for (final (id, label) in typeChoices!)
+                    _chip(label, opts.typeId == id,
+                        () => setSt(() => opts.typeId = id)),
+                ]
+              : [
+                  for (final t in LabelType.all.where((t) =>
+                      !const ['text', 'track', 'none', 'area'].contains(t.id)))
+                    _chip(t.name, opts.typeId == t.id,
+                        () => setSt(() => opts.typeId = t.id)),
+                ],
         ),
       ],
     );

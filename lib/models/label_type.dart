@@ -138,6 +138,10 @@ class LabelType {
     if (n.contains('交接箱') || n.contains('分纤箱') || n.contains('分光')) return 2;
     if (n.contains('机房') || n.contains('基站')) return 7;
     if (n.contains('杆')) return 5;
+    // 无图例名的块（如 gl00311111111）按编号前缀判：gl=杆、gx=井。
+    final id = s.blockId.toLowerCase();
+    if (id.startsWith('gl')) return 5;
+    if (id.startsWith('gx')) return 6;
     return 0;
   }
 

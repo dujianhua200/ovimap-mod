@@ -150,8 +150,10 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
 /// 随意画模式——点起点，再逐次点方向终点，段间自动补杆，
 /// 转角 >30° 的杆自动加拉线；点「完成」结束。
 Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
-  final opts = PolePlaceOptions(typeId: st.curType.id)..random = true;
-  final prefixCtl = TextEditingController(text: st.numPrefix);
+  // 自动杆路标签只给两个（用户定）：gl00311111111 与原有人井 gx005_y。
+  final opts = PolePlaceOptions(typeId: 'gl00311111111')..random = true;
+  // 编号前缀可选，默认 GK（GK-1、GK-2…），也可改自定义。
+  final prefixCtl = TextEditingController(text: 'GK');
   await showDarkDialog(
     context,
     title: '自动杆路',
@@ -165,12 +167,40 @@ Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
                 '随意画：点起点，再逐次点方向终点，每段之间按下面范围随机间距自动补杆；转角大的杆自动加拉线。画完点「完成」。',
                 style: TextStyle(color: kTextSub, fontSize: 11, height: 1.5)),
             const SizedBox(height: 8),
+            const Text('杆子编号', style: TextStyle(color: kTextSub, fontSize: 11)),
+            const SizedBox(height: 4),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final p in const ['GK', 'GL', '杆'])
+                ChoiceChip(
+                  label: Text('$p-1、$p-2…',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: prefixCtl.text == p
+                              ? Colors.black
+                              : kTextMain)),
+                  selected: prefixCtl.text == p,
+                  selectedColor: kAccent,
+                  backgroundColor: TokC.field,
+                  side: BorderSide.none,
+                  onSelected: (_) => setSt(() => prefixCtl.text = p),
+                ),
+            ]),
+            const SizedBox(height: 6),
             TextField(
                 controller: prefixCtl,
+                onChanged: (_) => setSt(() {}),
                 style: const TextStyle(color: kTextMain, fontSize: 14),
-                decoration: dec('编号前缀')),
+                decoration: dec('编号前缀（可自定义）')),
             const SizedBox(height: 10),
-            PolePlaceSettings(opts: opts, setSt: setSt),
+            PolePlaceSettings(
+              opts: opts,
+              setSt: setSt,
+              hideMode: true,
+              typeChoices: const [
+                ('gl00311111111', 'gl00311111111'),
+                ('gx005_y', '原有人井'),
+              ],
+            ),
           ],
         ),
       ),
