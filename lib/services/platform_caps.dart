@@ -33,13 +33,14 @@ class PlatformCaps {
   /// 不要因为本 getter 的存在就改回 `Platform.isXxx` 散判。
   static final bool isMacOS = Platform.isMacOS;
 
-  /// 是否有真实 GPS 定位。
+  /// 是否有系统定位。
   ///
-  /// **只有移动端有，桌面三平台都没有。** 旧实现写成 `!Platform.isWindows`，
-  /// 会把 macOS / Linux 误判为"有 GPS"—— 一旦有人拿它当订阅判据，
-  /// 桌面端就会去订阅定位流。判据要与 [LocService] 里实际用的
-  /// `PlatformCaps.isDesktop` 保持一致。
-  static bool get hasGps => Platform.isAndroid || Platform.isIOS;
+  /// 移动端 GPS；**macOS 也有**（CoreLocation Wi-Fi 定位，与 Apple 地图
+  /// 同源，geolocator_apple 走的就是它）——2026-12-12 用户指出 Mac 版
+  /// 定位不能用而系统地图可以，根因是此前桌面端整段关死定位。
+  /// Windows/Linux 暂不开（未真机验证）。判据与 [LocService] 保持一致。
+  static bool get hasGps =>
+      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
 
   /// 是否有电子罗盘。`flutter_compass` 仅 iOS/Android 有实现。
   static bool get hasCompass => Platform.isAndroid || Platform.isIOS;

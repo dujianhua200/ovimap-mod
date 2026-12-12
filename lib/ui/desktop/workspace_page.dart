@@ -10,6 +10,7 @@ import '../../geo/geo_util.dart';
 import '../../models/map_label.dart';
 import '../../services/export_saver.dart';
 import '../../services/file_drop.dart';
+import '../../services/loc.dart';
 import '../../services/photos.dart';
 import '../../services/platform_caps.dart';
 import '../../services/search.dart';
@@ -97,6 +98,30 @@ class _WorkspacePageState extends State<WorkspacePage> {
     // T21：注册 Windows 资源管理器文件拖放（WM_DROPFILES → MethodChannel）。
     // 非 Windows 平台该通道永不触发，注册无副作用。
     FileDrop.register(_onFilesDropped);
+    _setupLocation();
+  }
+
+  /// macOS 系统定位（CoreLocation，与 Apple 地图同源）。
+  /// 此前桌面端整段关死定位，用户 2026-12-12 指出后放开 macOS。
+  void _setupLocation() {
+    if (!PlatformCaps.hasGps) return;
+    LocService.instance.onPosition = (pos) {
+      final st = _st;
+      st.curLat = pos.latitude;
+      st.curLon = pos.longitude;
+      st.curAcc = pos.accuracy;
+      st.hasFix = true;
+      st.feedRecordPoint(pos.latitude, pos.longitude);
+      if (st.followUser && _mapReady) {
+        final d = st.toDisplay(pos.latitude, pos.longitude);
+        final z = _mc.camera.zoom < 16 ? 17.0 : _mc.camera.zoom;
+        _mc.moveAndRotate(LatLng(d[0], d[1]), z, _mc.camera.rotation);
+      }
+      if (mounted) setState(() {});
+    };
+    LocService.instance.ensureGranted().then((granted) {
+      if (granted) LocService.instance.start();
+    });
   }
 
   @override
@@ -233,20 +258,55 @@ class _WorkspacePageState extends State<WorkspacePage> {
       st.toggleRecordPause();
       return;
     }
-    toast(context, '桌面端无 GPS 定位，不支持轨迹记录；请在移动端沿线走查录制');
+    if (!PlatformCaps.hasGps) {
+      toast(context, '此平台无系统定位，不支持轨迹记录；请在移动端沿线走查录制');
+      return;
+    }
+    LocService.instance.ensureGranted().then((granted) {
+      if (!mounted) return;
+      if (!granted) {
+        toast(context, '定位权限未开启：系统设置 → 隐私与安全性 → 定位服务');
+        return;
+      }
+      LocService.instance.start();
+      st.startRecord();
+      toast(context, '开始记录轨迹');
+    });
   }
 
   void _locateMe() {
     final st = _st;
-    if (!st.hasFix || st.curLat == null || st.curLon == null) {
-      toast(context, '桌面端无 GPS 定位；可右键「粘贴坐标点」或搜索定位到目标');
+    if (!PlatformCaps.hasGps) {
+      toast(context, '此平台无系统定位；可右键「粘贴坐标点」或搜索定位到目标');
       return;
     }
-    final d = st.toDisplay(st.curLat!, st.curLon!);
-    _mc.moveAndRotate(LatLng(d[0], d[1]),
-        _mc.camera.zoom < 16 ? 17.5 : _mc.camera.zoom, _mc.camera.rotation);
-    st.setFollow(true);
-    toast(context, '已定位到当前位置');
+    LocService.instance.ensureGranted().then((granted) {
+      if (!mounted) return;
+      if (!granted) {
+        toast(context, '定位权限未开启：系统设置 → 隐私与安全性 → 定位服务，允许滑洲云图');
+        return;
+      }
+      LocService.instance.start();
+      if (st.hasFix && st.curLat != null && st.curLon != null) {
+        final d = st.toDisplay(st.curLat!, st.curLon!);
+        _mc.moveAndRotate(LatLng(d[0], d[1]),
+            _mc.camera.zoom < 16 ? 17.5 : _mc.camera.zoom,
+            _mc.camera.rotation);
+        st.setFollow(true);
+        toast(context, '已定位到当前位置');
+      } else {
+        LocService.instance.lastKnown().then((p) {
+          if (!mounted) return;
+          if (p != null) {
+            final d = st.toDisplay(p.latitude, p.longitude);
+            _mc.moveAndRotate(LatLng(d[0], d[1]), 16.5, _mc.camera.rotation);
+            st.setFollow(true);
+          } else {
+            toast(context, '正在获取定位…（首次使用请在系统弹窗里允许）');
+          }
+        });
+      }
+    });
   }
 
   void _zoomIn() {
@@ -1254,7 +1314,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           st.recording ? '轨迹中' : '普通',
           st.recording ? TokC.danger : const Color(0xFF9E9E9E),
           st.recording
-              ? '轨迹录制中 · 桌面端无 GPS，请在移动端沿线走查录制'
+              ? '轨迹录制中 · 沿线走查自动记录，点轨迹按钮暂停/结束'
               : '左键点选点位（右栏看属性） · $panHint',
           st.selectedIds.isEmpty ? '' : '已选 ${st.selectedIds.length} 点',
         );

@@ -28,12 +28,17 @@ void main() {
     expect(PlatformCaps.hasCamera, expected);
   });
 
-  test('hasGps 仅 Android/iOS —— 桌面三平台（含 macOS/Linux）一律 false', () {
-    final expected = Platform.isAndroid || Platform.isIOS;
+  test('hasGps = Android/iOS/macOS（CoreLocation）；Windows/Linux 不开', () {
+    // 2026-12-12 用户指出 Mac 版定位不能用而 Apple 地图可以：macOS 有
+    // CoreLocation Wi-Fi 定位，此前桌面端整段关死是 bug 不是能力缺失。
+    final expected =
+        Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
     expect(PlatformCaps.hasGps, expected);
-    // 回归护栏：hasGps 曾写成 `!Platform.isWindows`，把 macOS/Linux 误判为「有 GPS」。
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (Platform.isWindows || Platform.isLinux) {
       expect(PlatformCaps.hasGps, isFalse);
+    }
+    if (Platform.isMacOS) {
+      expect(PlatformCaps.hasGps, isTrue);
     }
   });
 
@@ -49,11 +54,11 @@ void main() {
     }
   });
 
-  test('桌面宿主（macOS/Linux）无罗盘、无相机、无 GPS', () {
+  test('桌面宿主无罗盘、无相机；macOS 有定位、Linux 无', () {
     if (Platform.isMacOS || Platform.isLinux) {
       expect(PlatformCaps.hasCompass, isFalse);
       expect(PlatformCaps.hasCamera, isFalse);
-      expect(PlatformCaps.hasGps, isFalse);
+      expect(PlatformCaps.hasGps, Platform.isMacOS);
       expect(PlatformCaps.isDesktop, isTrue);
     }
   });

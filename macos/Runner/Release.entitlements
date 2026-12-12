@@ -11,5 +11,8 @@
 	<!-- 导入 GeoJSON 底图、另存为导出产物、选择取证图片，均依赖用户主动选中的文件。 -->
 	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
+	<!-- CoreLocation 定位（与 Apple 地图同源的 Wi-Fi 定位），沙箱下必须声明。 -->
+	<key>com.apple.security.personal-information.location</key>
+	<true/>
 </dict>
 </plist>

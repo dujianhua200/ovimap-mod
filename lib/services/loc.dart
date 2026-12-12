@@ -8,8 +8,9 @@ import 'platform_caps.dart';
 
 /// 定位 + 电子罗盘服务：GPS 流 + 航向平滑。
 ///
-/// 桌面端（[PlatformCaps.isDesktop]）无 GPS / 无罗盘：`ensureGranted()` 直接返回
-/// false、`start()` 不订阅任何流。**不删任何方法**，移动端行为不变。
+/// 无定位平台（Windows/Linux）：`ensureGranted()` 直接返回 false、
+/// `start()` 不订阅任何流。macOS 有 CoreLocation 定位（与 Apple 地图同源），
+/// 正常走权限+位置流；罗盘仍仅移动端。
 class LocService {
   LocService._();
   static final LocService instance = LocService._();
@@ -26,9 +27,9 @@ class LocService {
   void Function(double headingDeg)? onHeading;
 
   /// 确保定位权限，返回是否已授权。
-  /// 桌面端无 GPS：直接返回 false（不触发任何系统定位调用）。
+  /// 无定位平台直接返回 false（不触发任何系统定位调用）。
   Future<bool> ensureGranted() async {
-    if (PlatformCaps.isDesktop) return false;
+    if (!PlatformCaps.hasGps) return false;
     var serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       // 尝试请求开启（Android 会弹系统开关）
@@ -45,8 +46,8 @@ class LocService {
   bool get running => _running;
 
   void start() {
-    // 桌面端无 GPS：不订阅位置流（也不订阅罗盘）。
-    if (PlatformCaps.isDesktop) {
+    // 无定位平台：不订阅位置流（也不订阅罗盘）。
+    if (!PlatformCaps.hasGps) {
       _running = false;
       return;
     }
