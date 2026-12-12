@@ -138,6 +138,11 @@ class AppState extends ChangeNotifier {
   bool hasFix = false;
   bool followUser = false;
 
+  /// 手机定位共享（v3.58.0）：接收到的手机方向（度）与设备名。
+  /// 接收时 curLat/curLon 即手机位置，remoteHeading 驱动方向箭头。
+  double? remoteHeading;
+  String remoteName = '';
+
   /// 地图随手机方向旋转（长按罗盘切换）。
   bool compassMode = false;
 

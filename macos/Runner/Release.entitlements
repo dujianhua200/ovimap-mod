@@ -14,5 +14,8 @@
 	<!-- CoreLocation 定位（与 Apple 地图同源的 Wi-Fi 定位），沙箱下必须声明。 -->
 	<key>com.apple.security.personal-information.location</key>
 	<true/>
+	<!-- 手机定位共享接收端在本机开 HTTP 端口（局域网）。 -->
+	<key>com.apple.security.network.server</key>
+	<true/>
 </dict>
 </plist>

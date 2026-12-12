@@ -1,0 +1,88 @@
+# ============================================================================
+#  滑洲云图 ovimap —— iOS / iPad 出包（未签名 IPA，侧载安装）
+#
+#  无 Apple 开发者账号：CI 出未签名 .app 打成 .ipa，用户用 Sideloadly /
+#  AltStore 以免费 Apple ID 自签侧载（7 天续签一次）。
+#  部署目标 iOS 15.0：2018 款 iPad（最高 iPadOS 17.7）可装，
+#  含 17.5 以下系统。
+#
+#  触发：打 v* 标签或手动 workflow_dispatch（macOS runner 10x 计费，
+#  不在 push/PR 触发，与桌面端同一铁律）。
+# ============================================================================
+
+name: iOS 打包（iPad/iPhone）
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.47.2'
+  FLUTTER_CHANNEL: stable
+
+jobs:
+  build-ios:
+    name: iOS 未签名 IPA
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          cache: true
+
+      - name: 读取版本号（来自 pubspec.yaml）
+        run: |
+          raw=$(grep -m1 '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//' | tr -d '\r ')
+          name=${raw%%+*}
+          number=${raw#*+}
+          [ "$number" = "$raw" ] && number=0
+          echo "BUILD_NAME=$name"   >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$number" >> "$GITHUB_ENV"
+          echo "版本：$name+$number"
+
+      - name: 拉取依赖
+        run: flutter pub get
+
+      - name: 构建 iOS Release（未签名）
+        run: flutter build ios --release --no-codesign --build-name=$BUILD_NAME --build-number=$BUILD_NUMBER
+
+      - name: 打包 IPA（Payload 结构）
+        run: |
+          APP="build/ios/iphoneos/Runner.app"
+          test -d "$APP" || { echo "未找到 $APP"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          OUT="ovimap-ios-${BUILD_NAME}.ipa"
+          ditto -c -k --sequesterRsrc Payload "$OUT"
+          rm -rf Payload
+          ls -lh "$OUT"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ovimap-ios-${{ env.BUILD_NAME }}
+          path: ovimap-ios-${{ env.BUILD_NAME }}.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 挂到 Release（仅打 v* 标签时）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ovimap-ios-${{ env.BUILD_NAME }}.ipa
+          fail_on_unmatched_files: true

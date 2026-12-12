@@ -9,6 +9,7 @@ import '../geo/geo_util.dart';
 import '../models/label_type.dart';
 import '../models/map_label.dart';
 import '../services/loc.dart';
+import '../services/loc_share.dart';
 import '../services/photos.dart';
 import '../services/platform_caps.dart';
 import '../services/search.dart';
@@ -21,6 +22,7 @@ import 'dialogs.dart';
 import 'drawer_panel.dart';
 import 'export_center.dart';
 import 'map/map_canvas.dart';
+import 'loc_share_dialog.dart';
 import 'route_tools.dart';
 import 'settings_menu.dart';
 import 'tools_menu.dart';
@@ -95,6 +97,26 @@ class _HomePageState extends State<HomePage> {
     LocService.instance.ensureGranted().then((granted) {
       if (granted) LocService.instance.start();
     });
+    // 手机定位共享接收（iPad 看大图）：手机位置即当前位置，方向驱动箭头。
+    LocShareService.instance.onRemotePos = (pos) {
+      st.curLat = pos.lat;
+      st.curLon = pos.lon;
+      st.curAcc = pos.acc;
+      st.hasFix = true;
+      st.remoteHeading = pos.heading;
+      st.remoteName = pos.name;
+      if (pos.heading != null) {
+        _heading = pos.heading!;
+        _hasHeading = true;
+      }
+      if (st.followUser) {
+        final d = st.toDisplay(pos.lat, pos.lon);
+        final curZoom = _cam?.zoom ?? 17.0;
+        _mc.moveAndRotate(
+            LatLng(d[0], d[1]), curZoom < 16 ? 17.0 : curZoom, _cam?.rotation ?? 0);
+      }
+      if (mounted) setState(() {});
+    };
   }
 
   @override
@@ -508,6 +530,8 @@ class _HomePageState extends State<HomePage> {
                       _railBtn('∿', () => _trackMenu(st), label: '轨迹'),
                       _railBtn('◎', _locateMe,
                           active: st.followUser, label: '定位'),
+                      _railBtn('⇪', () => showLocShareDialog(context, st),
+                          label: '共享'),
                       _railBtn('⋯', () => _showToolsMenu(st), label: '工具'),
                       _railBtn('⚙', () => _showSettingsMenu(st), label: '设置'),
                     ],

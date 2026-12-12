@@ -11,6 +11,7 @@ import '../../models/map_label.dart';
 import '../../services/export_saver.dart';
 import '../../services/file_drop.dart';
 import '../../services/loc.dart';
+import '../../services/loc_share.dart';
 import '../../services/photos.dart';
 import '../../services/platform_caps.dart';
 import '../../services/search.dart';
@@ -104,6 +105,23 @@ class _WorkspacePageState extends State<WorkspacePage> {
   /// macOS 系统定位（CoreLocation，与 Apple 地图同源）。
   /// 此前桌面端整段关死定位，用户 2026-12-12 指出后放开 macOS。
   void _setupLocation() {
+    // 手机定位共享接收：手机位置即当前位置，方向驱动箭头（Mac 无罗盘，
+    // 方向来自手机）。不依赖本机定位能力。
+    LocShareService.instance.onRemotePos = (pos) {
+      final st = _st;
+      st.curLat = pos.lat;
+      st.curLon = pos.lon;
+      st.curAcc = pos.acc;
+      st.hasFix = true;
+      st.remoteHeading = pos.heading;
+      st.remoteName = pos.name;
+      if (st.followUser && _mapReady) {
+        final d = st.toDisplay(pos.lat, pos.lon);
+        final z = _mc.camera.zoom < 16 ? 17.0 : _mc.camera.zoom;
+        _mc.moveAndRotate(LatLng(d[0], d[1]), z, _mc.camera.rotation);
+      }
+      if (mounted) setState(() {});
+    };
     if (!PlatformCaps.hasGps) return;
     LocService.instance.onPosition = (pos) {
       final st = _st;
@@ -1127,8 +1145,8 @@ class _WorkspacePageState extends State<WorkspacePage> {
           controller: _mc,
           baseProvider: _baseProvider!,
           overlayProvider: _overlayProvider,
-          heading: 0,
-          hasHeading: false,
+          heading: st.remoteHeading ?? 0,
+          hasHeading: st.remoteHeading != null,
           // 桌面：点选交给右栏（不直接弹对话框）。
           openDetailOnTap: false,
           // 桌面开启「按住点直接拖」：鼠标拖拽才是改点的直觉操作。

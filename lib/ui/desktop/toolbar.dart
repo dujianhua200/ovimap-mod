@@ -5,6 +5,7 @@ import '../../sync/sync_controller.dart';
 import '../../sync/sync_models.dart';
 import '../design_tokens.dart';
 import '../dialogs.dart';
+import '../loc_share_dialog.dart';
 import '../route_tools.dart';
 import 'symbol_library.dart';
 
@@ -125,6 +126,9 @@ class Toolbar extends StatelessWidget {
             }
           }),
           _btn(Icons.my_location, tooltip: '定位', onTap: onLocate),
+          _btn(Icons.share_location,
+              tooltip: '手机定位共享（接收手机 GPS+方向）',
+              onTap: () => showLocShareDialog(context, st)),
           _sep(),
           _btn(Icons.save_outlined,
               tooltip: '保存到收藏夹 Ctrl+S',
