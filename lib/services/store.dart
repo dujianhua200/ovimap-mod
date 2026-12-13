@@ -130,6 +130,75 @@ class LabelStore {
   /// 项目级底图缓存目录 `${labelsDir}/basemap`（跨草稿/跨次长期复用）。
   Future<Directory> basemapDir() => AppPaths.basemapDir();
 
+  // ---- 数据防丢（安卓现场数据最重要，多重保险）----
+  // ① 每次保存原子写（见 robustWriteAsString）；
+  // ② 草稿/索引双份备份：主文件损坏或丢失时自动从备份恢复；
+  // ③ 每日自动备份全部工程 JSON，保留最近 7 天。
+
+  File _backupOf(File f) =>
+      File(f.path.replaceAll(RegExp(r'\.json$'), '_backup.json'));
+
+  Future<void> _writeWithBackup(File f, String content) async {
+    await robustWriteAsString(f, content);
+    try {
+      await robustWriteAsString(_backupOf(f), content);
+    } catch (_) {}
+  }
+
+  /// 读主文件；损坏/缺失但备份完好时，用备份恢复主文件并返回备份内容。
+  Future<String?> _readWithRecovery(File f) async {
+    try {
+      if (f.existsSync()) {
+        final s = await f.readAsString();
+        jsonDecode(s); // 校验可解析
+        return s;
+      }
+    } catch (_) {}
+    final bak = _backupOf(f);
+    try {
+      if (bak.existsSync()) {
+        final s = await bak.readAsString();
+        jsonDecode(s);
+        await robustWriteAsString(f, s); // 恢复主文件
+        return s;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// 每日自动备份：把 labels 下全部工程 JSON 复制到
+  /// labels/auto_backup/<日期>/，保留最近 7 份。启动时调用，
+  /// 同一天重复调用直接跳过。失败静默（绝不阻塞启动）。
+  Future<void> ensureDailyBackup() async {
+    try {
+      final dir = await labelsDir();
+      final now = DateTime.now();
+      final stamp =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final root = Directory('${dir.path}/auto_backup');
+      final today = Directory('${root.path}/$stamp');
+      if (!today.existsSync()) {
+        await today.create(recursive: true);
+        await for (final e in dir.list()) {
+          if (e is File && e.path.endsWith('.json')) {
+            final name = e.uri.pathSegments.last;
+            await e.copy('${today.path}/$name');
+          }
+        }
+      }
+      if (root.existsSync()) {
+        final days = root
+            .listSync()
+            .whereType<Directory>()
+            .toList()
+          ..sort((a, b) => b.path.compareTo(a.path));
+        for (final d in days.skip(7)) {
+          await d.delete(recursive: true);
+        }
+      }
+    } catch (_) {}
+  }
+
   // ---- 草稿 ----
 
   Future<void> saveDraft(List<MapLabel> labels,
@@ -142,7 +211,7 @@ class LabelStore {
         'folderId': folderId,
         'editMode': editMode,
       };
-      await robustWriteAsString(File('${dir.path}/draft.json'), jsonEncode(o));
+      await _writeWithBackup(File('${dir.path}/draft.json'), jsonEncode(o));
     } catch (_) {}
   }
 
@@ -150,9 +219,9 @@ class LabelStore {
     final meta = DraftMeta();
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/draft.json');
-      if (!f.existsSync()) return meta;
-      final o = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      final raw = await _readWithRecovery(File('${dir.path}/draft.json'));
+      if (raw == null) return meta;
+      final o = jsonDecode(raw) as Map<String, dynamic>;
       meta.projectName = (o['projectName'] as String?) ?? '';
       meta.folderId = (o['folderId'] as String?) ?? '';
       meta.editMode = (o['editMode'] as String?) ?? 'design';
@@ -163,9 +232,9 @@ class LabelStore {
   Future<List<MapLabel>> loadDraft() async {
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/draft.json');
-      if (!f.existsSync()) return [];
-      final o = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      final raw = await _readWithRecovery(File('${dir.path}/draft.json'));
+      if (raw == null) return [];
+      final o = jsonDecode(raw) as Map<String, dynamic>;
       return (o['labels'] as List)
           .map((e) => MapLabel.fromJson(e as Map<String, dynamic>))
           .toList();
@@ -179,6 +248,8 @@ class LabelStore {
       final dir = await labelsDir();
       final f = File('${dir.path}/draft.json');
       if (f.existsSync()) f.deleteSync();
+      final bak = _backupOf(f);
+      if (bak.existsSync()) bak.deleteSync();
     } catch (_) {}
   }
 
@@ -311,9 +382,9 @@ class LabelStore {
 
   Future<List<Map<String, dynamic>>> _loadIndexItems() async {
     final dir = await labelsDir();
-    final f = File('${dir.path}/index.json');
-    if (!f.existsSync()) return [];
-    final s = (await f.readAsString()).trim();
+    final raw = await _readWithRecovery(File('${dir.path}/index.json'));
+    if (raw == null) return [];
+    final s = raw.trim();
     final dynamic decoded = jsonDecode(s);
     if (decoded is List) {
       // 兼容旧格式（纯数组）
@@ -327,7 +398,7 @@ class LabelStore {
 
   Future<void> _saveIndexItems(List<Map<String, dynamic>> items) async {
     final dir = await labelsDir();
-await robustWriteAsString(
+await _writeWithBackup(
         File('${dir.path}/index.json'), jsonEncode({'items': items}));
   }
 

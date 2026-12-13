@@ -259,6 +259,7 @@ class AppState extends ChangeNotifier {
     projectName = meta.projectName;
     folderId = meta.folderId;
     editModeName = meta.editMode;
+    await store.ensureDailyBackup();
     labels = await store.loadDraft();
 
     // 工程模板默认值恢复（持久化，下次进入沿用）
