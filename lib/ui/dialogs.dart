@@ -320,9 +320,8 @@ String fmtSlack(double v) =>
 ///
 /// 桌面（Windows）=「另存为」对话框；移动端 = 系统分享。具体分支收敛在
 /// [ExportSaver.saveOrShare]，此处仅作旧调用点的兼容包装（签名不变）。
-Future<void> shareFile(BuildContext context, File f) async {
-  await ExportSaver.saveOrShare(context, f);
-}
+Future<bool> shareFile(BuildContext context, File f) =>
+    ExportSaver.saveOrShare(context, f);
 
 // ================= 标签属性 =================
 
@@ -2272,11 +2271,36 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                   '导出超时（90秒）：底图联网抓取太慢。可关掉「周边底图」再导出，或换个网络重试'));
           if (context.mounted) {
             Navigator.of(context, rootNavigator: true).pop();
+            // 等进度弹窗退场动画结束再弹系统分享面板：iPad 上两个
+            // popover 撞车会让分享面板静默不出现（用户实测「没反应」）。
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            if (!context.mounted) return;
             // 非致命警告 / 底图三态结构化说明（文件仍正常分享）
             if (r.warnings.isNotEmpty) {
               toast(context, r.warnings.join('\n'));
             }
-            await shareFile(context, r.file);
+            // 导出成功 → 弹系统分享面板（选共享给谁/用什么应用打开）
+            final ok = await shareFile(context, r.file);
+            if (!ok && context.mounted) {
+              showDarkDialog(context,
+                  title: 'DXF 已生成',
+                  content: Text(
+                      '文件已生成，但分享面板没弹出来。\n${r.file.path}',
+                      style: const TextStyle(
+                          color: kTextMain, fontSize: 13)),
+                  actions: [
+                    darkTextBtn('取消', () => Navigator.pop(context),
+                        color: kTextSub),
+                    darkTextBtn('重新分享', () async {
+                      Navigator.pop(context);
+                      await Future<void>.delayed(
+                          const Duration(milliseconds: 350));
+                      if (context.mounted) {
+                        await shareFile(context, r.file);
+                      }
+                    }),
+                  ]);
+            }
           }
         } catch (e) {
           if (context.mounted) {
