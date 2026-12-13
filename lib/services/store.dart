@@ -720,27 +720,34 @@ await robustWriteAsString(
 
 /// 健壮写文件：目标文件可能属主异常（旧版本/文件管理器创建，root:644）
 /// 导致覆盖写 Permission denied。此时删除重建（目录可写即可）。
-Future<void> robustWriteAsString(File f, String content) async {
+/// 原子写：先写临时文件再 rename 覆盖。程序意外退出/断电恰好发生在
+/// 写入瞬间时，目标文件要么是旧版完整内容、要么是新版完整内容，
+/// 绝不会是写一半的坏文件（草稿每次打点都存，这是防丢的最后一环）。
+Future<void> _atomicWrite(File f, Future<void> Function(File) write) async {
+  final tmp = File('${f.path}.tmp');
   try {
-    await f.writeAsString(content, flush: true);
+    await write(tmp);
+    await tmp.rename(f.path);
   } catch (_) {
+    // rename 失败（如目标属主异常 root:644）：删目标后重试一次，
+    // 再不行退回直接写（目录可写即可）。
     try {
       if (f.existsSync()) f.deleteSync();
-    } catch (_) {}
-    await f.writeAsString(content, flush: true);
+      await tmp.rename(f.path);
+    } catch (_) {
+      try {
+        if (tmp.existsSync()) tmp.deleteSync();
+      } catch (_) {}
+      await write(f);
+    }
   }
 }
 
-Future<void> robustWriteBytes(File f, List<int> bytes) async {
-  try {
-    await f.writeAsBytes(bytes, flush: true);
-  } catch (_) {
-    try {
-      if (f.existsSync()) f.deleteSync();
-    } catch (_) {}
-    await f.writeAsBytes(bytes, flush: true);
-  }
-}
+Future<void> robustWriteAsString(File f, String content) =>
+    _atomicWrite(f, (t) => t.writeAsString(content, flush: true));
+
+Future<void> robustWriteBytes(File f, List<int> bytes) =>
+    _atomicWrite(f, (t) => t.writeAsBytes(bytes, flush: true));
 
 /// 文件名清洗。
 String sanitizeName(String? name) {
