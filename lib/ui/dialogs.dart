@@ -170,9 +170,15 @@ Future<void> showDarkDialog(
         backgroundColor: kPanelBg,
         // 手机窄屏：默认边距（左右 40 + 内容 24）会把选项挤没，
         // 收窄边距让内容区尽量宽，选项一行放得下。
+        // 宽屏（iPad 横屏）用边距把对话框限到 600 宽居中：
+        // 本 Flutter 版本 AlertDialog constraints 会被视口撑满，不可靠。
         insetPadding: narrow
             ? const EdgeInsets.symmetric(horizontal: 12, vertical: 24)
-            : null,
+            : EdgeInsets.symmetric(
+                horizontal: (MediaQuery.of(context).size.width - 600) / 2 > 24
+                    ? (MediaQuery.of(context).size.width - 600) / 2
+                    : 24,
+                vertical: 24),
         titlePadding: narrow
             ? const EdgeInsets.fromLTRB(16, 16, 16, 4)
             : null,
@@ -182,9 +188,6 @@ Future<void> showDarkDialog(
         actionsPadding: narrow
             ? const EdgeInsets.fromLTRB(8, 4, 8, 8)
             : null,
-        constraints: narrow
-            ? null
-            : const BoxConstraints(minWidth: 420, maxWidth: 600),
         title: Text(title,
             style: const TextStyle(color: kTextMain, fontSize: 16)),
         content: content,

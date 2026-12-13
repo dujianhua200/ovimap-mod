@@ -115,7 +115,11 @@ void main() {
     ));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    final size = tester.getSize(find.byType(AlertDialog));
+    // AlertDialog 本体含边距区占满屏，量其内部 Material 卡片宽
+    final size = tester.getSize(find
+        .descendant(
+            of: find.byType(AlertDialog), matching: find.byType(Material))
+        .first);
     expect(size.width, lessThanOrEqualTo(600));
     expect(tester.takeException(), isNull);
   });
