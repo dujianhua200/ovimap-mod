@@ -333,6 +333,9 @@ Future<void> showLabelProperties(
   String title = '标签属性',
   String sourceCid = '',
 }) async {
+  // 撤销口径：一次编辑=一步。打开属性框先压快照，撤销只回退本次编辑，
+  // 不会连上一个打点一起撤掉（updateLabel 本身不压快照）。
+  if (sourceCid.isEmpty) st.pushUndoSnapshot();
   final nameCtl = TextEditingController(text: label.name);
   final noteCtl = TextEditingController(text: label.note);
   final segLabelCtl = TextEditingController(text: label.distLabel);
@@ -696,6 +699,7 @@ Future<void> showLabelProperties(
 /// 设计模式不弹（连续打点不打断）；首点无上一点不弹。
 Future<void> showCompletionSegDialog(
     BuildContext context, AppState st, MapLabel label) async {
+  st.pushUndoSnapshot(); // 撤销只回退本次距离修改，不撤刚落的点
   final prev = st.previousChainLabel(label);
   if (prev == null) return;
   final auto = GeoUtil.haversine(prev.lat, prev.lon, label.lat, label.lon);
