@@ -464,6 +464,8 @@ class AppState extends ChangeNotifier {
 
   // ================= 编辑 =================
 
+  /// 杆子编号总开关（全平台、全落杆方式统一）：默认关，关=不加
+  /// GK-1、GK-2… 编号；开=手动打点/自动杆路/随意布杆/沿线布杆都编号。
   bool get autoNumber => prefs.getBool(prefAutoNum) ?? false;
   String get numPrefix => prefs.getString(prefNumPrefix) ?? 'GK';
 
@@ -1341,7 +1343,7 @@ class AppState extends ChangeNotifier {
       if (spacings != null && i > 0 && i - 1 < spacings.length) {
         l.distanceM = spacings[i - 1];
       }
-      l.name = '$pfx-${startNo + i}';
+      if (autoNumber) l.name = '$pfx-${startNo + i}';
       labels.add(l);
     }
     _saveDraft();
@@ -1388,7 +1390,7 @@ class AppState extends ChangeNotifier {
         l.segCable = defSegCable;
         l.slackM = defSlackM;
       }
-      l.name = '$pfx-${startNo + i}';
+      if (autoNumber) l.name = '$pfx-${startNo + i}';
       labels.add(l);
     }
     _saveDraft();
@@ -1456,7 +1458,7 @@ class AppState extends ChangeNotifier {
       l.segCable = defSegCable;
       l.slackM = defSlackM;
     }
-    l.name = '$_autoRoutePrefix-$startNo';
+    if (autoNumber) l.name = '$_autoRoutePrefix-$startNo';
     labels.add(l);
     _autoRouteCount++;
     return l;

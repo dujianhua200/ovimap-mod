@@ -2592,7 +2592,7 @@ Future<void> showCollectionSettings(BuildContext context, AppState st) async {
           CheckboxListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: const Text('杆路自动编号（落点自动命名 GK-1、GK-2…）',
+            title: const Text('杆子编号（默认关；开=打点/自动杆路/布杆都命名 GK-1、GK-2…）',
                 style: TextStyle(color: kTextMain, fontSize: 13)),
             value: autoNum,
             activeColor: kAccent,

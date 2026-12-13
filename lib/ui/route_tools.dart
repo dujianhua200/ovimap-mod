@@ -30,6 +30,7 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
   // 也可以切回两点直线。
   final hasChain = chains.isNotEmpty && chains.last.length >= 2;
   var alongChain = hasChain;
+  var numbering = st.autoNumber;
 
   await showDarkDialog(
     context,
@@ -87,11 +88,20 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
                   style: const TextStyle(color: kTextMain, fontSize: 13),
                   decoration: dec('终点 纬度,经度')),
             ],
-            const SizedBox(height: 8),
-            TextField(
-                controller: prefixCtl,
-                style: const TextStyle(color: kTextMain, fontSize: 14),
-                decoration: dec('编号前缀')),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('杆子编号（默认关，关=不加 GK 编号）',
+                  style: TextStyle(color: kTextMain, fontSize: 13)),
+              value: numbering,
+              activeThumbColor: kAccent,
+              onChanged: (v) => setSt(() => numbering = v),
+            ),
+            if (numbering)
+              TextField(
+                  controller: prefixCtl,
+                  style: const TextStyle(color: kTextMain, fontSize: 14),
+                  decoration: dec('编号前缀（默认 GK）')),
             const SizedBox(height: 10),
             PolePlaceSettings(opts: opts, setSt: setSt),
           ],
@@ -107,6 +117,7 @@ Future<void> showAutoPoleDialog(BuildContext context, AppState st) async {
           return;
         }
         final pfx = prefixCtl.text.trim();
+        st.setAutoNumber(numbering, pfx);
         if (alongChain) {
           Navigator.pop(context);
           final cnt = st.placePolesAlongDraftChain(
@@ -153,7 +164,8 @@ Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
   // 自动杆路标签只给两个（用户定）：gl00311111111 与原有人井 gx005_y。
   final opts = PolePlaceOptions(typeId: 'gl00311111111')..random = true;
   // 编号前缀可选，默认 GK（GK-1、GK-2…），也可改自定义。
-  final prefixCtl = TextEditingController(text: 'GK');
+  final prefixCtl = TextEditingController(text: st.numPrefix);
+  var numbering = st.autoNumber;
   await showDarkDialog(
     context,
     title: '自动杆路',
@@ -167,7 +179,17 @@ Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
                 '随意画：点起点，再逐次点方向终点，每段之间按下面范围随机间距自动补杆；转角大的杆自动加拉线。画完点「完成」。',
                 style: TextStyle(color: kTextSub, fontSize: 11, height: 1.5)),
             const SizedBox(height: 8),
-            const Text('杆子编号', style: TextStyle(color: kTextSub, fontSize: 11)),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('杆子编号（默认关，关=不加 GK 编号）',
+                  style: TextStyle(color: kTextMain, fontSize: 13)),
+              value: numbering,
+              activeThumbColor: kAccent,
+              onChanged: (v) => setSt(() => numbering = v),
+            ),
+            if (numbering) ...[
+            const Text('编号前缀', style: TextStyle(color: kTextSub, fontSize: 11)),
             const SizedBox(height: 4),
             Wrap(spacing: 6, runSpacing: 6, children: [
               for (final p in const ['GK', 'GL', '杆'])
@@ -191,6 +213,7 @@ Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
                 onChanged: (_) => setSt(() {}),
                 style: const TextStyle(color: kTextMain, fontSize: 14),
                 decoration: dec('编号前缀（可自定义）')),
+            ],
             const SizedBox(height: 10),
             PolePlaceSettings(
               opts: opts,
@@ -215,6 +238,7 @@ Future<void> showAutoRouteDialog(BuildContext context, AppState st) async {
           toast(context, err);
           return;
         }
+        st.setAutoNumber(numbering, prefixCtl.text.trim());
         Navigator.pop(context);
         st.startAutoRoute(
           minM: opts.randomMin!,

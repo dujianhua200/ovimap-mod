@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ovimap/models/map_label.dart';
 import 'package:ovimap/state/app_state.dart';
 import 'package:ovimap/ui/dialogs.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets('竣工弹窗：改距离保存写入 distanceM 与标注', (tester) async {
@@ -68,5 +69,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('杆路线宽(mm)'), findsOneWidget);
+  });
+
+  test('杆子编号开关默认关：自动杆路/布杆不加 GK 编号，开了才编', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final st = AppState();
+    st.setPrefsForTest(await SharedPreferences.getInstance());
+    expect(st.autoNumber, isFalse);
+    st.startAutoRoute(
+        minM: 40, maxM: 70, decimals: 0, typeId: 'concrete', prefix: 'GK');
+    st.autoRouteTapWgs(32.0, 114.0);
+    st.autoRouteTapWgs(32.0, 114.0 + 200 / 94300.0);
+    st.endAutoRoute();
+    expect(st.labels.every((l) => l.name.isEmpty), isTrue,
+        reason: '默认关不应出现 GK 编号');
+    st.setAutoNumber(true, 'GK');
+    final n0 = st.labels.length;
+    st.autoPlacePoles(
+        sLat: 32.01,
+        sLon: 114.0,
+        eLat: 32.01,
+        eLon: 114.0 + 100 / 94300.0,
+        spacingM: 50,
+        typeId: 'concrete',
+        prefix: 'GK');
+    expect(st.labels.skip(n0).every((l) => l.name.startsWith('GK-')), isTrue);
   });
 }
