@@ -68,9 +68,11 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
           OUT="ovimap-ios-${BUILD_NAME}.ipa"
-          ditto -c -k --sequesterRsrc Payload "$OUT"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$OUT"
           rm -rf Payload
           ls -lh "$OUT"
+          unzip -l "$OUT" | grep -E "Payload/[^/]+\.app/Info\.plist" || { echo "::error::IPA 结构不对，缺 Payload/*.app"; exit 1; }
+          echo "IPA 结构校验通过"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
