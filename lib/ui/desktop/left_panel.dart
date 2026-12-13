@@ -356,7 +356,8 @@ class _LeftPanelState extends State<LeftPanel> {
       onLongPress: onSecondary == null
           ? null
           : () {
-              final box = context.findRenderObject() as RenderBox?;
+              final _ro = context.findRenderObject();
+              final box = _ro is RenderBox ? _ro : null;
               onSecondary.call(box != null &&
                       box.localToGlobal(Offset.zero).dy >= 0
                   ? box.localToGlobal(const Offset(80, 40))

@@ -120,10 +120,8 @@ class ExportSaver {
   /// 否则 PlatformException「argument must be set」（用户 iPad 导出 DXF
   /// 实测报错）。取当前控件的全局矩形，拿不到就用屏幕中心小矩形。
   static Rect _shareOrigin(BuildContext context) {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box != null && box.hasSize && !box.size.isEmpty) {
-      return box.localToGlobal(Offset.zero) & box.size;
-    }
+    // 直接用屏幕中心小矩形：调用方 context 可能是列表项（RenderSliverList
+    // 不是 RenderBox，强转会崩——用户 iPad 导出实测）。中心锚点永远合法。
     final size = MediaQuery.sizeOf(context);
     return Rect.fromCenter(
         center: Offset(size.width / 2, size.height / 2), width: 2, height: 2);

@@ -109,7 +109,8 @@ class _AppMenuBarState extends State<AppMenuBar> {
     _hoverTimer?.cancel();
     final anchorCtx = _anchors[i].currentContext;
     if (anchorCtx == null) return;
-    final box = anchorCtx.findRenderObject() as RenderBox?;
+    final _ro = anchorCtx.findRenderObject();
+    final box = _ro is RenderBox ? _ro : null;
     if (box == null || !box.hasSize) return;
 
     final origin = box.localToGlobal(Offset.zero);
