@@ -2191,7 +2191,22 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
         prefs.setDouble('dxfSymbolScale', symbolScale);
         prefs.setBool('dxfShowNorth', showNorth);
         prefs.setBool('dxfShowTitle', showTitle);
-        toast(context, '正在生成 DXF…');
+        // 进度弹窗（不可点掉）：底图联网抓取慢时此前只有一闪而过的
+        // toast，用户以为「没反应」。生成完/失败都明确关弹窗给结果。
+        showDarkDialog(context,
+            title: '正在生成 DXF',
+            barrierDismissible: false,
+            content: const Row(children: [
+              SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.5)),
+              SizedBox(width: 14),
+              Expanded(
+                child: Text('正在生成图纸（含周边底图抓取，网络慢时请稍等）…',
+                    style: TextStyle(color: kTextMain, fontSize: 13)),
+              ),
+            ]));
         try {
           final corridor =
               double.tryParse(corridorCtl.text.trim()) ?? 0;
@@ -2252,16 +2267,30 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
             roadStyle: roadStyle,
             roadWidthScale: roadWidthScale,
             roadWidthMm: roadWidthMm > 0 ? roadWidthMm : null,
-          );
+          ).timeout(const Duration(seconds: 90),
+              onTimeout: () => throw Exception(
+                  '导出超时（90秒）：底图联网抓取太慢。可关掉「周边底图」再导出，或换个网络重试'));
           if (context.mounted) {
+            Navigator.of(context, rootNavigator: true).pop();
             // 非致命警告 / 底图三态结构化说明（文件仍正常分享）
             if (r.warnings.isNotEmpty) {
               toast(context, r.warnings.join('\n'));
             }
-            shareFile(context, r.file);
+            await shareFile(context, r.file);
           }
         } catch (e) {
-          if (context.mounted) toast(context, '导出失败：$e');
+          if (context.mounted) {
+            Navigator.of(context, rootNavigator: true).pop();
+            showDarkDialog(context,
+                title: '导出失败',
+                content: Text('$e',
+                    style:
+                        const TextStyle(color: kTextMain, fontSize: 13)),
+                actions: [
+                  darkTextBtn(
+                      '知道了', () => Navigator.pop(context)),
+                ]);
+          }
         }
       }),
     ],
