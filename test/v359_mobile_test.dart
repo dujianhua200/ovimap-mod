@@ -95,4 +95,28 @@ void main() {
         prefix: 'GK');
     expect(st.labels.skip(n0).every((l) => l.name.startsWith('GK-')), isTrue);
   });
+
+  testWidgets('iPad 横屏 1024x768 对话框限宽不拉满', (tester) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (ctx) => Scaffold(
+          body: TextButton(
+            onPressed: () => showDarkDialog(ctx,
+                title: 'DXF 导出选项',
+                content: const Text('选项'),
+                actions: [darkTextBtn('导出', () {})]),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final size = tester.getSize(find.byType(AlertDialog));
+    expect(size.width, lessThanOrEqualTo(600));
+    expect(tester.takeException(), isNull);
+  });
 }

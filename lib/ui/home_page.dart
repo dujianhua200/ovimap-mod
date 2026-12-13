@@ -423,7 +423,9 @@ class _HomePageState extends State<HomePage> {
               alignment: Alignment.topCenter,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
-                child: Container(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  child: Container(
                   height: 44,
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   decoration: BoxDecoration(
@@ -468,6 +470,7 @@ class _HomePageState extends State<HomePage> {
                           tooltip: '图层/图源',
                           onTap: () => showSourceDialog(context, st)),
                     ],
+                  ),
                   ),
                 ),
               ),
@@ -559,7 +562,9 @@ class _HomePageState extends State<HomePage> {
           SafeArea(
             child: Align(
               alignment: Alignment.bottomCenter,
-              child: Column(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 860),
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (st.recording) _recordBar(st),
@@ -573,6 +578,7 @@ class _HomePageState extends State<HomePage> {
                   if (st.mode != AppMode.view || st.recording)
                     _bottomInfoBar(st),
                 ],
+                ),
               ),
             ),
           ),
@@ -1032,6 +1038,7 @@ class _HomePageState extends State<HomePage> {
     showModalBottomSheet(
       context: context,
       backgroundColor: kPanelBg,
+      constraints: const BoxConstraints(maxWidth: 640),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
@@ -1135,6 +1142,7 @@ class _HomePageState extends State<HomePage> {
     showModalBottomSheet(
       context: context,
       backgroundColor: kPanelBg,
+      constraints: const BoxConstraints(maxWidth: 640),
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
@@ -1189,6 +1197,7 @@ class _HomePageState extends State<HomePage> {
     showModalBottomSheet(
       context: context,
       backgroundColor: kPanelBg,
+      constraints: const BoxConstraints(maxWidth: 640),
       builder: (ctx) => SafeArea(
         child: ListView(
           shrinkWrap: true,
@@ -1241,6 +1250,7 @@ class _HomePageState extends State<HomePage> {
     await showModalBottomSheet(
       context: context,
       backgroundColor: kPanelBg,
+      constraints: const BoxConstraints(maxWidth: 640),
       builder: (ctx) => SafeArea(
         child: ListView(
           shrinkWrap: true,
@@ -1350,6 +1360,7 @@ class _HomePageState extends State<HomePage> {
     await showModalBottomSheet(
       context: context,
       backgroundColor: kPanelBg,
+      constraints: const BoxConstraints(maxWidth: 640),
       builder: (ctx) => SafeArea(
         child: ListView(shrinkWrap: true, children: [
           const Padding(

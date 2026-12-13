@@ -31,7 +31,10 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    final w = MediaQuery.sizeOf(context).width;
     return Drawer(
+      // iPad/横屏抽屉加宽，手机保持 85% 屏宽上限
+      width: w >= 700 ? 380 : (w * 0.85 > 320 ? 320 : w * 0.85),
       backgroundColor: TokC.panelSolid,
       child: SafeArea(
         child: Column(

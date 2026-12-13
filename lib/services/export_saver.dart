@@ -36,7 +36,7 @@ class ExportSaver {
     if (PlatformCaps.supportsFileSaveDialog) {
       return _saveAs(messenger, file, name);
     }
-    return _share(messenger, file, name);
+    return _share(messenger, file, name, _shareOrigin(context));
   }
 
   /// 计算交付用的默认文件名（纯函数，便于零插件单测）。
@@ -116,11 +116,25 @@ class ExportSaver {
     }
   }
 
-  /// 移动端「分享」（现状不变）。
-  static Future<bool> _share(
-      ScaffoldMessengerState? messenger, File file, String name) async {
+  /// iPad 分享弹窗锚点：iPad 上 sharePositionOrigin 必须是非零矩形，
+  /// 否则 PlatformException「argument must be set」（用户 iPad 导出 DXF
+  /// 实测报错）。取当前控件的全局矩形，拿不到就用屏幕中心小矩形。
+  static Rect _shareOrigin(BuildContext context) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize && !box.size.isEmpty) {
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+    final size = MediaQuery.sizeOf(context);
+    return Rect.fromCenter(
+        center: Offset(size.width / 2, size.height / 2), width: 2, height: 2);
+  }
+
+  /// 移动端「分享」。
+  static Future<bool> _share(ScaffoldMessengerState? messenger, File file,
+      String name, Rect origin) async {
     try {
-      await Share.shareXFiles(<XFile>[XFile(file.path)], subject: name);
+      await Share.shareXFiles(<XFile>[XFile(file.path)],
+          subject: name, sharePositionOrigin: origin);
       return true;
     } catch (e) {
       _notify(messenger, '分享失败：$e');

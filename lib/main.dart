@@ -30,10 +30,17 @@ void main(List<String> args) {
   // 后者会把 macOS 判成"移动端"，正是此前 macOS 包跑移动竖屏壳、
   // 界面变形且滚轮缩放失效的根因。
   if (!PlatformCaps.isDesktop) {
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
+    // 平板（iPad/安卓平板，短边≥600dp）四向旋转，横屏专业适配；
+    // 手机保持竖屏（现场单手操作）。此前全移动端锁竖屏，iPad 横不过来。
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    final shortest =
+        view.physicalSize.shortestSide / view.devicePixelRatio;
+    SystemChrome.setPreferredOrientations(shortest >= 600
+        ? DeviceOrientation.values
+        : const [
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.portraitDown,
+          ]);
   }
   // 图例库（assets/dxf/lispblock.dxf）灌进符号表：启动即装，不等 UI。
   unawaited(_bootstrapSymbolCatalog());

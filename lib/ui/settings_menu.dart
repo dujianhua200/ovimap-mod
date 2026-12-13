@@ -24,6 +24,7 @@ Future<void> showSettingsMenu(
   return showModalBottomSheet(
     context: context,
     backgroundColor: kPanelBg,
+    constraints: const BoxConstraints(maxWidth: 640),
     builder: (ctx) => SafeArea(
       child: ListView(
         shrinkWrap: true,

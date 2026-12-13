@@ -182,6 +182,9 @@ Future<void> showDarkDialog(
         actionsPadding: narrow
             ? const EdgeInsets.fromLTRB(8, 4, 8, 8)
             : null,
+        constraints: narrow
+            ? null
+            : const BoxConstraints(minWidth: 420, maxWidth: 600),
         title: Text(title,
             style: const TextStyle(color: kTextMain, fontSize: 16)),
         content: content,
