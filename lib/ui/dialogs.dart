@@ -161,12 +161,27 @@ Future<void> showDarkDialog(
 }) {
   // 默认调用方（不传 width）完全保持旧行为：title/content/actions 走 AlertDialog 默认槽位，
   // 不改 insetPadding / contentPadding / constraints，视觉不变。只有传 width 的新面板才收口。
+  final narrow = MediaQuery.of(context).size.width < 600;
   if (width == null) {
     return showDialog(
       context: context,
       barrierDismissible: barrierDismissible,
       builder: (ctx) => AlertDialog(
         backgroundColor: kPanelBg,
+        // 手机窄屏：默认边距（左右 40 + 内容 24）会把选项挤没，
+        // 收窄边距让内容区尽量宽，选项一行放得下。
+        insetPadding: narrow
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 24)
+            : null,
+        titlePadding: narrow
+            ? const EdgeInsets.fromLTRB(16, 16, 16, 4)
+            : null,
+        contentPadding: narrow
+            ? const EdgeInsets.fromLTRB(16, 8, 16, 4)
+            : null,
+        actionsPadding: narrow
+            ? const EdgeInsets.fromLTRB(8, 4, 8, 8)
+            : null,
         title: Text(title,
             style: const TextStyle(color: kTextMain, fontSize: 16)),
         content: content,
@@ -189,11 +204,16 @@ Future<void> showDarkDialog(
       content: content,
       actions: actions,
       constraints: BoxConstraints(
-        minWidth: width,
-        maxWidth: width,
+        minWidth: width > MediaQuery.of(context).size.width - 24
+            ? MediaQuery.of(context).size.width - 24
+            : width,
+        maxWidth: width > MediaQuery.of(context).size.width - 24
+            ? MediaQuery.of(context).size.width - 24
+            : width,
         maxHeight: vh * maxHeightFactor,
       ),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      insetPadding: EdgeInsets.symmetric(
+          horizontal: narrow ? 12 : 24, vertical: 24),
     ),
   );
 }
@@ -201,7 +221,12 @@ Future<void> showDarkDialog(
 Widget darkTextBtn(String text, VoidCallback onTap, {Color color = kAccent}) =>
     TextButton(
       onPressed: onTap,
-      child: Text(text, style: TextStyle(color: color)),
+      style: TextButton.styleFrom(
+        minimumSize: const Size(64, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      ),
+      child: Text(text,
+          style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.w600)),
     );
 
 /// 底部弹出面板统一风格的条目：点按先关面板再执行。
@@ -654,6 +679,103 @@ Future<void> showLabelProperties(
         } else {
           st.updateOverlayLabel(sourceCid, label);
         }
+      }),
+    ],
+  );
+}
+
+
+/// 竣工模式逐点弹窗（用户 2026-12-13 明确要求恢复）：
+/// 地图上点出的距离肯定不准，竣工资料要的是实测丈量值——
+/// 每落一点（第 2 点起）自动弹出本框，改完距离保存，再点下一点。
+/// 设计模式不弹（连续打点不打断）；首点无上一点不弹。
+Future<void> showCompletionSegDialog(
+    BuildContext context, AppState st, MapLabel label) async {
+  final prev = st.previousChainLabel(label);
+  if (prev == null) return;
+  final auto = GeoUtil.haversine(prev.lat, prev.lon, label.lat, label.lon);
+  final distCtl = TextEditingController(
+      text: (label.distanceM ?? auto).toStringAsFixed(1));
+  final slackCtl = TextEditingController(
+      text: label.slackM > 0 ? fmtSlack(label.slackM) : '');
+  var prefix = '';
+  final m = RegExp(r'^[^0-9]+').firstMatch(label.distLabel);
+  if (m != null) prefix = m.group(0)!;
+  await showDarkDialog(
+    context,
+    title: '竣工距离 · 第 ${label.seq} 点',
+    content: StatefulBuilder(
+      builder: (ctx, setSt) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('地图自动距离 ${auto.toStringAsFixed(1)} 米，改成实测丈量值：',
+              style: const TextStyle(color: kTextSub, fontSize: 12.5)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: distCtl,
+            autofocus: true,
+            keyboardType:
+                const TextInputType.numberWithOptions(decimal: true),
+            style: const TextStyle(
+                color: kTextMain, fontSize: 22, fontWeight: FontWeight.bold),
+            decoration: dec('到上一点距离（米）'),
+            onTap: () => distCtl.selection = TextSelection(
+                baseOffset: 0, extentOffset: distCtl.text.length),
+          ),
+          const SizedBox(height: 10),
+          const Text('敷设方式（可选，点选后标注如「架42.5」）',
+              style: TextStyle(color: kTextSub, fontSize: 12)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final p in const [
+              '埋', '管', '吊', '架', '钉', '槽', '桥', '顶棚', '暗', '竖',
+            ])
+              InkWell(
+                onTap: () => setSt(() => prefix = prefix == p ? '' : p),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: prefix == p ? kAccent : Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                        color: prefix == p ? kAccent : TokC.divider),
+                  ),
+                  child: Text(p,
+                      style: TextStyle(
+                          color: prefix == p ? Colors.white : kTextMain,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600)),
+                ),
+              ),
+          ]),
+          const SizedBox(height: 10),
+          TextField(
+            controller: slackCtl,
+            keyboardType:
+                const TextInputType.numberWithOptions(decimal: true),
+            style: const TextStyle(color: kTextMain, fontSize: 15),
+            decoration: dec('本段接头盘留（米，可留空）'),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      darkTextBtn('跳过（用自动）', () => Navigator.pop(context),
+          color: kTextSub),
+      darkTextBtn('保存', () {
+        final d = double.tryParse(distCtl.text.trim());
+        if (d != null && d > 0) {
+          label.distanceM = d;
+          label.distLabel =
+              prefix.isEmpty ? '' : '$prefix${_segAutoDistText(d)}';
+        }
+        final sk = double.tryParse(slackCtl.text.trim());
+        label.slackM = (sk != null && sk > 0) ? sk : 0;
+        Navigator.pop(context);
+        st.updateLabel(label);
       }),
     ],
   );
@@ -1371,7 +1493,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
           style: small));
     }
     children.add(const SizedBox(height: 2));
-    children.add(Row(children: [
+    children.add(Wrap(children: [
       TextButton(
         onPressed: probing
             ? null
@@ -1438,7 +1560,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
           // 同一段路两次导出对不上，交付时很麻烦。
           Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 2),
-            child: Row(children: [
+            child: Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               const Text('出图比例 1:',
                   style: TextStyle(color: kTextMain, fontSize: 13)),
               const SizedBox(width: 8),
@@ -1466,7 +1588,6 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                   onChanged: (v) => setSt(() => fixedScale = v ?? 3000),
                 ),
               ),
-              const SizedBox(width: 16),
               const Text('杆路线宽(mm)',
                   style: TextStyle(color: kTextMain, fontSize: 13)),
               const SizedBox(width: 8),
@@ -1487,7 +1608,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
           // —— 道路样式与宽度（v3.30，用户："有的是双线，我只要单线"+"太窄"）——
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 2),
-            child: Row(children: [
+            child: Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               const Text('道路',
                   style: TextStyle(color: kTextMain, fontSize: 13)),
               const SizedBox(width: 10),
@@ -1583,7 +1704,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
           if (useFrame)
             Padding(
               padding: const EdgeInsets.only(left: 4, top: 2, bottom: 6),
-              child: Row(children: [
+              child: Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
                 const Text('图框规格：',
                     style: TextStyle(color: kTextSub, fontSize: 12.5)),
                 const SizedBox(width: 6),
@@ -1621,7 +1742,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
           // —— 字高与倍率（用户可调）——
           Padding(
             padding: const EdgeInsets.only(top: 6, bottom: 2),
-            child: Row(children: [
+            child: Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               const Text('距离字高(mm)',
                   style: TextStyle(color: kTextMain, fontSize: 13)),
               const SizedBox(width: 8),
@@ -1637,7 +1758,6 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                       distFontMm = double.tryParse(v.trim()) ?? 2.5,
                 ),
               ),
-              const SizedBox(width: 16),
               const Text('标签倍数',
                   style: TextStyle(color: kTextMain, fontSize: 13)),
               const SizedBox(width: 8),
@@ -1658,7 +1778,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
           // —— 出图颜色（用户口径：不要只有黑色，要好几种可选）——
           Padding(
             padding: const EdgeInsets.only(top: 6, bottom: 2),
-            child: Row(children: [
+            child: Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               const Text('出图颜色：',
                   style: TextStyle(color: kTextMain, fontSize: 13)),
               const SizedBox(width: 4),

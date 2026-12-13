@@ -441,11 +441,11 @@ class _HomePageState extends State<HomePage> {
                         child: TextField(
                           controller: _searchCtl,
                           style: const TextStyle(
-                              color: kTextMain, fontSize: 13),
+                              color: Colors.white, fontSize: 14),
                           decoration: const InputDecoration(
                             hintText: '搜索地点 / 输入经纬度',
                             hintStyle: TextStyle(
-                                color: Color(0xFF78828E), fontSize: 13),
+                                color: Color(0xFFB0BEC5), fontSize: 13),
                             border: InputBorder.none,
                             isDense: true,
                             contentPadding: EdgeInsets.symmetric(
@@ -587,7 +587,7 @@ class _HomePageState extends State<HomePage> {
     if (st.recording) h += 44;
     switch (st.mode) {
       case AppMode.edit:
-        h += 176; // 模式行 + 符号行 + 操作行 + 批量/布杆行
+        h += 200; // 模式行 + 符号行 + 操作行 + 批量/布杆行（按钮加高后）
         break;
       case AppMode.measureDist:
       case AppMode.measureArea:
@@ -659,7 +659,7 @@ class _HomePageState extends State<HomePage> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style:
-                  const TextStyle(color: Color(0xFFD6DEE6), fontSize: 11.5),
+                  const TextStyle(color: Colors.white, fontSize: 12.5),
             ),
           ),
         ],
@@ -719,7 +719,7 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 4),
           // 符号行
           SizedBox(
-            height: 38,
+            height: 44,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -740,7 +740,7 @@ class _HomePageState extends State<HomePage> {
                         color: st.curType.id == t.id
                             ? (st.labelColorOrNull ?? t.color)
                                 .withValues(alpha: 0.85)
-                            : TokC.field,
+                            : Colors.white,
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                             color: st.curType.id == t.id
@@ -757,7 +757,7 @@ class _HomePageState extends State<HomePage> {
                               color: st.curType.id == t.id
                                   ? Colors.white
                                   : kTextMain,
-                              fontSize: t.isBlock ? 9.5 : 10.5)),
+                              fontSize: t.isBlock ? 11 : 12)),
                     ),
                   ),
               ],
@@ -840,7 +840,7 @@ class _HomePageState extends State<HomePage> {
     }
     return _stripBar(
       hud: hud,
-      hudColor: const Color(0xFFFFCC80),
+      hudColor: TokC.warn,
       actions: [
         _modeChip('撤销', onTap: st.undoMeasure),
         _modeChip('保存', onTap: () async {
@@ -859,7 +859,7 @@ class _HomePageState extends State<HomePage> {
   Widget _boxSelectBar(AppState st) {
     return _stripBar(
       hud: '框选：地图上拖出矩形 · 已选 ${st.selectedIds.length} 点',
-      hudColor: const Color(0xFF80D8FF),
+      hudColor: kAccent,
       actions: [
         _modeChip('设置属性', onTap: () {
           if (st.selectedIds.isEmpty) {
@@ -880,7 +880,7 @@ class _HomePageState extends State<HomePage> {
   Widget _topoBar(AppState st) {
     return _stripBar(
       hud: '拓扑连线：点起点箱体 → 点终点箱体',
-      hudColor: const Color(0xFFFFCC80),
+      hudColor: TokC.warn,
       actions: [
         _modeChip('撤销连线', onTap: st.undoTopoLink),
         _modeChip('导出', onTap: () => openExportCenter(context, st)),
@@ -911,7 +911,7 @@ class _HomePageState extends State<HomePage> {
             child: Text(
                 '${GeoUtil.fmtDist(st.recordDistance)} · ${_fmtElapsed(_recordElapsed)}'
                 '${st.recordPaused ? '（已暂停）' : ''}',
-                style: const TextStyle(color: kTextMain, fontSize: 12)),
+                style: const TextStyle(color: Colors.white, fontSize: 13)),
           ),
           _modeChip(st.recordPaused ? '继续' : '暂停',
               onTap: st.toggleRecordPause),
@@ -957,31 +957,34 @@ class _HomePageState extends State<HomePage> {
   Widget _iconBtn(IconData icon,
           {required VoidCallback onTap, String? tooltip}) =>
       IconButton(
-        visualDensity: VisualDensity.compact,
         tooltip: tooltip,
         onPressed: onTap,
-        icon: Icon(icon, color: kTextMain, size: 21),
+        icon: Icon(icon, color: Colors.white, size: 24),
       );
 
   Widget _railBtn(String glyph, VoidCallback onTap,
       {bool active = false, String? label}) {
     return InkWell(
       onTap: onTap,
-      child: SizedBox(
-        width: 44,
-        height: 44,
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        width: 48,
+        height: 48,
+        decoration: active
+            ? const BoxDecoration(color: kAccent, shape: BoxShape.circle)
+            : null,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(glyph,
-                style: TextStyle(
-                    color: active ? kAccent : kTextMain,
-                    fontSize: 19,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
                     fontWeight: FontWeight.bold)),
             if (label != null)
               Text(label,
-                  style: TextStyle(
-                      color: active ? kAccent : kTextSub, fontSize: 8)),
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 9.5)),
           ],
         ),
       ),
@@ -991,7 +994,7 @@ class _HomePageState extends State<HomePage> {
   Widget _divider() => Container(
       width: 26,
       height: 1,
-      color: TokC.divider,
+      color: const Color(0x55FFFFFF),
       margin: const EdgeInsets.symmetric(vertical: 3));
 
   Widget _modeChip(String text,
@@ -1002,21 +1005,22 @@ class _HomePageState extends State<HomePage> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: Container(
-          height: 32,
+          height: 40,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: active
-                ? (color ?? kAccent).withValues(alpha: 0.9)
-                : TokC.field,
-            borderRadius: BorderRadius.circular(8),
+            color: active ? (color ?? kAccent) : Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+                color: active ? Colors.transparent : TokC.divider),
           ),
           child: Text(text,
               maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                  color: active ? Colors.black : (color ?? kTextMain),
-                  fontSize: 11.5,
-                  fontWeight: active ? FontWeight.bold : FontWeight.normal)),
+                  color: active ? Colors.white : (color ?? kTextMain),
+                  fontSize: 13,
+                  fontWeight: active ? FontWeight.bold : FontWeight.w600)),
         ),
       ),
     );
