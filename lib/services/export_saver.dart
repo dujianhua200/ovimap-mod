@@ -127,12 +127,36 @@ class ExportSaver {
         center: Offset(size.width / 2, size.height / 2), width: 2, height: 2);
   }
 
+  static String? _mimeOf(String name) {
+    switch (extensionOf(name).toLowerCase()) {
+      case 'dxf':
+        return 'application/dxf';
+      case 'kml':
+        return 'application/vnd.google-earth.kml+xml';
+      case 'kmz':
+        return 'application/vnd.google-earth.kmz';
+      case 'csv':
+        return 'text/csv';
+      case 'json':
+      case 'geojson':
+        return 'application/json';
+      case 'zip':
+        return 'application/zip';
+      case 'pdf':
+        return 'application/pdf';
+      default:
+        return null;
+    }
+  }
+
   /// 移动端「分享」。
   static Future<bool> _share(ScaffoldMessengerState? messenger, File file,
       String name, Rect origin) async {
     try {
-      await Share.shareXFiles(<XFile>[XFile(file.path)],
-          subject: name, sharePositionOrigin: origin);
+      await Share.shareXFiles(
+          <XFile>[XFile(file.path, mimeType: _mimeOf(name))],
+          subject: name,
+          sharePositionOrigin: origin);
       return true;
     } catch (e) {
       _notify(messenger, '分享失败：$e');
