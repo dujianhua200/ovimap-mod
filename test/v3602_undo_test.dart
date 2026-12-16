@@ -2,6 +2,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ovimap/models/map_label.dart';
 import 'package:ovimap/services/app_paths.dart';
 import 'package:ovimap/services/store.dart';
@@ -41,5 +42,28 @@ void main() {
     expect(st.labels.first.distanceM, isNull);
     st.redo();
     expect(st.labels.first.distanceM, 42.5);
+  });
+
+  test('自动杆路每点一次一步，撤销不撤整条', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final st = AppState();
+    st.setPrefsForTest(await SharedPreferences.getInstance());
+    st.labels = [];
+    st.startAutoRoute(
+        minM: 40, maxM: 70, decimals: 0, typeId: 'concrete', prefix: 'GK');
+    st.autoRouteTapWgs(32.13, 114.08); // 起点
+    st.autoRouteTapWgs(32.1345, 114.08); // 约500米，补多杆
+    final afterSecond = st.labels.length;
+    expect(afterSecond, greaterThan(2));
+    st.autoRouteTapWgs(32.1345, 114.0845); // 转向再一段
+    final afterThird = st.labels.length;
+    expect(afterThird, greaterThan(afterSecond));
+    st.undoDraft();
+    expect(st.labels.length, afterSecond,
+        reason: '撤销只撤上一次点按，不撤整条杆路');
+    st.undoDraft();
+    expect(st.labels.length, 1, reason: '再撤一步只剩起点');
+    st.undoDraft();
+    expect(st.labels.length, 0);
   });
 }

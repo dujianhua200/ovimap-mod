@@ -127,7 +127,8 @@ class ExportSaver {
         center: Offset(size.width / 2, size.height / 2), width: 2, height: 2);
   }
 
-  static String? _mimeOf(String name) {
+  /// 文件名 → MIME（分享时带类型标识；未知扩展名返回 null）。
+  static String? mimeOf(String name) {
     switch (extensionOf(name).toLowerCase()) {
       case 'dxf':
         return 'application/dxf';
@@ -138,8 +139,16 @@ class ExportSaver {
       case 'csv':
         return 'text/csv';
       case 'json':
-      case 'geojson':
         return 'application/json';
+      case 'geojson':
+        return 'application/geo+json';
+      case 'png':
+        return 'image/png';
+      case 'jpg':
+      case 'jpeg':
+        return 'image/jpeg';
+      case 'txt':
+        return 'text/plain';
       case 'zip':
         return 'application/zip';
       case 'pdf':
@@ -154,7 +163,7 @@ class ExportSaver {
       String name, Rect origin) async {
     try {
       await Share.shareXFiles(
-          <XFile>[XFile(file.path, mimeType: _mimeOf(name))],
+          <XFile>[XFile(file.path, mimeType: mimeOf(name))],
           subject: name,
           sharePositionOrigin: origin);
       return true;

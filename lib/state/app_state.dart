@@ -779,6 +779,10 @@ class AppState extends ChangeNotifier {
         labels = arr
             .map((e) => MapLabel.fromJson(e as Map<String, dynamic>))
             .toList();
+        if (autoRouteActive) {
+          _autoRouteCount =
+              labels.where((l) => l.lineGroupId == _autoRouteGid).length;
+        }
         _saveDraft();
         notifyListeners();
         return;
@@ -1432,7 +1436,6 @@ class AppState extends ChangeNotifier {
     _autoRouteLastBearing = null;
     autoRouteActive = true;
     mode = AppMode.edit;
-    pushUndoSnapshot(); // 整条自动杆路一次撤销
     notifyListeners();
   }
 
@@ -1476,6 +1479,7 @@ class AppState extends ChangeNotifier {
     if (!autoRouteActive) return 0;
     final chain = labels.where((l) => l.lineGroupId == _autoRouteGid).toList();
     if (chain.isEmpty) {
+      pushUndoSnapshot(); // 撤销口径：每点一次算一步，只撤上一步
       _autoRoutePole(lat, lon, null);
       _saveDraft();
       notifyListeners();
@@ -1484,6 +1488,7 @@ class AppState extends ChangeNotifier {
     final last = chain.last;
     final total = GeoUtil.haversine(last.lat, last.lon, lat, lon);
     if (total < 1) return 0; // 点太近忽略，防误触叠杆
+    pushUndoSnapshot(); // 本次点按（含自动补的中间杆）为一步，撤销只撤这一步
     final bearing = RouteLayout.bearingDeg(last.lat, last.lon, lat, lon);
     // 转角杆自动拉线（与 CAD 插件角度阈值 30° 同口径）
     if (_autoRouteLastBearing != null) {

@@ -54,6 +54,17 @@ void main() {
     });
   });
 
+  group('mimeOf（分享类型标识）', () {
+    test('各导出格式都有 MIME，GeoJSON/PNG 不落空', () {
+      expect(ExportSaver.mimeOf('a.dxf'), 'application/dxf');
+      expect(ExportSaver.mimeOf('a.ovimap.geojson'), 'application/geo+json');
+      expect(ExportSaver.mimeOf('配线图.png'), 'image/png');
+      expect(ExportSaver.mimeOf('a.kml'),
+          'application/vnd.google-earth.kml+xml');
+      expect(ExportSaver.mimeOf('a.unknownext'), isNull);
+    });
+  });
+
   testWidgets('文件不存在：saveOrShare 提前返回 false，不触发任何插件调用',
       (tester) async {
     late BuildContext ctx;
