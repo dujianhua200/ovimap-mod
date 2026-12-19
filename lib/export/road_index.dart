@@ -84,10 +84,24 @@ class RoadIndex {
     final dataOfs = bd.getUint64(36, Endian.little);
     final tableOfs = bd.getUint64(44, Endian.little);
     final tableLen = bd.getUint64(52, Endian.little);
-    if (cell <= 0 || nCols == 0 || nRows == 0) return null;
-    if (indexOfs + nCols * nRows * 16 > bytes.length) return null;
-    if (dataOfs > bytes.length) return null;
-    if (tableLen > 0 && tableOfs + tableLen > bytes.length) return null;
+    // 损坏文件防线（与 BuildingIndex 同口径）：cell/原点 NaN 时
+    // `cell <= 0` 恒假会放行；偏移 ≥2^63 时 getUint64 回绕成负数。
+    if (!cell.isFinite || cell <= 0) return null;
+    if (!lonMin.isFinite || !latMin.isFinite) return null;
+    if (lonMin < -180 || lonMin > 180 || latMin < -90 || latMin > 90) {
+      return null;
+    }
+    if (nCols == 0 || nRows == 0) return null;
+    if (indexOfs < 0 || dataOfs < 0 || tableOfs < 0 || tableLen < 0) {
+      return null;
+    }
+    if (indexOfs > bytes.length || dataOfs > bytes.length) return null;
+    // 用除法判索引区是否放得下，避免 nCols*nRows*16 溢出回绕绕过检查。
+    final indexCells = (bytes.length - indexOfs) ~/ 16;
+    if (nCols > indexCells || nRows > indexCells ~/ nCols) return null;
+    if (tableOfs > bytes.length || tableLen > bytes.length - tableOfs) {
+      return null;
+    }
 
     List<String> names = const [];
     List<String> highways = const [];
@@ -159,10 +173,19 @@ class RoadIndex {
     final compLen = bd.getUint32(p + 8, Endian.little);
     if (compLen == 0) return Uint8List(0);
 
+    // 损坏块防线：偏移/长度越界或 gzip 解压失败时按空块处理，
+    // 返回其余块的结果，绝不让整次导出因一块损坏而抛错。
+    if (off < 0 || off > _bytes.length - _dataOfs) return Uint8List(0);
     final start = _dataOfs + off;
+    if (compLen > _bytes.length - start) return Uint8List(0);
     final chunk = Uint8List.sublistView(_bytes, start, start + compLen);
     _blocksRead++;
-    final raw = gzip.decode(chunk);
+    List<int> raw;
+    try {
+      raw = gzip.decode(chunk);
+    } catch (_) {
+      return Uint8List(0);
+    }
     _bytesDecompressed += raw.length;
     final u = raw is Uint8List ? raw : Uint8List.fromList(raw);
 
@@ -179,6 +202,14 @@ class RoadIndex {
   /// `hasData` 为 false 时返回空表（该片确实没有内置路网）。
   List<IndexedRoad> query(
       double lonMin, double latMin, double lonMax, double latMax) {
+    // 边界检查：NaN/Infinity 的 floor() 会抛错，反转 bbox 无意义。
+    if (!lonMin.isFinite ||
+        !latMin.isFinite ||
+        !lonMax.isFinite ||
+        !latMax.isFinite) {
+      return const [];
+    }
+    if (lonMin > lonMax || latMin > latMax) return const [];
     if (lonMax < this.lonMin || lonMin > this.lonMax) return const [];
     if (latMax < this.latMin || latMin > this.latMax) return const [];
 
@@ -220,12 +251,14 @@ class RoadIndex {
     List<IndexedRoad> out,
     Set<int> seen,
   ) {
+    if (raw.length < 4) return; // 损坏块：连路数都读不全
     final bd = ByteData.sublistView(raw);
     var p = 0;
     final nRoads = bd.getUint32(p, Endian.little);
     p += 4;
 
     for (var r = 0; r < nRoads; r++) {
+      if (p + 16 > raw.length) break; // 损坏截断：块头不全，停止该块
       final nPts = bd.getUint32(p, Endian.little);
       final nameIdx = bd.getUint32(p + 4, Endian.little);
       final hwIdx = bd.getUint16(p + 8, Endian.little);

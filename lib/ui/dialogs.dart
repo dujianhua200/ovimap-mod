@@ -323,6 +323,87 @@ String fmtSlack(double v) =>
 Future<bool> shareFile(BuildContext context, File f) =>
     ExportSaver.saveOrShare(context, f);
 
+/// 多文件一次交付（CadCraft 的 GeoJSON+DXF 文件对）：一次分享面板带齐
+/// 全部文件，不再连续弹两个面板让用户逐个选目标。
+Future<bool> shareFiles(BuildContext context, List<File> files) =>
+    ExportSaver.saveOrShareFiles(context, files);
+
+// ================= 草稿覆盖确认 / 收藏点删除确认 =================
+
+/// 当前草稿是否「未保存到收藏」且会被 [targetCid] 覆盖：
+/// 草稿非空、且尚未绑定收藏工程（activeCollectionId 为空）。
+/// 已绑定收藏的草稿每次改动都同步写回收藏文件（AppState._saveDraft），
+/// 切换工程不丢数据，不应每次弹确认打断浏览；打开的正是当前工程更不用。
+bool draftNeedsDiscardConfirm(AppState st, {String? targetCid}) {
+  if (st.labels.isEmpty) return false;
+  if (targetCid != null && st.activeCollectionId == targetCid) return false;
+  return st.activeCollectionId.isEmpty;
+}
+
+/// 打开收藏 / 新建工程 / 导入工程文件前，若有未保存草稿先确认：
+/// 保存草稿（走保存收藏对话框，存完才继续）/ 放弃草稿 / 取消。
+/// 返回 true 表示可以继续执行覆盖动作。
+Future<bool> confirmDiscardUnsavedDraft(
+  BuildContext context,
+  AppState st, {
+  required String action,
+  String? targetCid,
+}) async {
+  if (!draftNeedsDiscardConfirm(st, targetCid: targetCid)) return true;
+  final picked = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: kPanelBg,
+      title: const Text('草稿尚未保存',
+          style: TextStyle(color: kTextMain, fontSize: 16)),
+      content: Text(
+        '当前有 ${st.labels.length} 个未保存到收藏的点。$action会覆盖这份草稿，'
+        '覆盖后无法恢复。',
+        style: const TextStyle(color: kTextMain, fontSize: 13),
+      ),
+      actions: [
+        darkTextBtn('取消', () => Navigator.pop(ctx, 'cancel'),
+            color: kTextSub),
+        darkTextBtn('放弃草稿', () => Navigator.pop(ctx, 'discard'),
+            color: TokC.danger),
+        darkTextBtn('保存草稿', () => Navigator.pop(ctx, 'save'),
+            color: kGreen),
+      ],
+    ),
+  );
+  if (picked == 'discard') return true;
+  if (picked == 'save' && context.mounted) {
+    await showFinishDialog(context, st);
+    // 保存成功后 finishCollection 会清空草稿；仍非空说明用户在保存
+    // 对话框里取消或保存失败——不继续覆盖，草稿原样保留。
+    return st.labels.isEmpty;
+  }
+  return false;
+}
+
+/// 可见收藏（overlay）里的点删除不可撤销（撤销栈只管草稿），
+/// 删除前必须确认。返回 true 才删。
+Future<bool> confirmRemoveOverlayLabel(
+    BuildContext context, MapLabel label) async {
+  final nm = label.name.trim().isEmpty ? label.type.name : label.name.trim();
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: kPanelBg,
+      title: const Text('删除收藏点',
+          style: TextStyle(color: kTextMain, fontSize: 16)),
+      content: Text('确定删除收藏工程里的「$nm」？此删除不可撤销。',
+          style: const TextStyle(color: kTextMain, fontSize: 13)),
+      actions: [
+        darkTextBtn('取消', () => Navigator.pop(ctx, false), color: kTextSub),
+        darkTextBtn('删除', () => Navigator.pop(ctx, true),
+            color: TokC.danger),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
 // ================= 标签属性 =================
 
 /// 标签属性编辑（名称/备注/段标注/距离/敷设方式/管孔/分光比）。
@@ -333,9 +414,14 @@ Future<void> showLabelProperties(
   String title = '标签属性',
   String sourceCid = '',
 }) async {
-  // 撤销口径：一次编辑=一步。打开属性框先压快照，撤销只回退本次编辑，
-  // 不会连上一个打点一起撤掉（updateLabel 本身不压快照）。
-  if (sourceCid.isEmpty) st.pushUndoSnapshot();
+  // 撤销口径：一次编辑=一步，但**懒压**——打开时只存旧快照字符串，
+  // 保存时比对内容真的变了才把旧快照压入撤销栈。打开即压会产生空撤销步，
+  // 且 pushUndoSnapshot 会清重做栈：用户只是打开看看再取消，重做就没了。
+  final beforeSnap =
+      sourceCid.isEmpty ? st.currentSnapshotString : null;
+  final originalPhotos = List<String>.from(label.photoPaths);
+  final originalAttachmentFiles = label.attachments.map((a) => a.file).toSet();
+  var committed = false;
   final nameCtl = TextEditingController(text: label.name);
   final noteCtl = TextEditingController(text: label.note);
   final segLabelCtl = TextEditingController(text: label.distLabel);
@@ -451,7 +537,7 @@ Future<void> showLabelProperties(
                   ),
                 ),
             ]),
-            _photoStripSection(context, st, label, photos, setSt),
+            _photoStripSection(context, label, photos, setSt),
             if (label.seq > 1) ...[
               const SizedBox(height: 8),
               TextField(
@@ -635,6 +721,10 @@ Future<void> showLabelProperties(
       ],
       if (st.hasFix && st.curLat != null && st.curLon != null)
         darkTextBtn('移到当前定位', () {
+          if (sourceCid.isEmpty &&
+              (label.lat != st.curLat || label.lon != st.curLon)) {
+            st.pushUndoSnapshot(); // 移位可撤销（打开弹窗不再预压快照）
+          }
           label.lat = st.curLat!;
           label.lon = st.curLon!;
           if (sourceCid.isEmpty) {
@@ -645,12 +735,15 @@ Future<void> showLabelProperties(
           Navigator.pop(context);
           toast(context, '已把「${label.name.isEmpty ? label.type.name : label.name}」移到当前定位位置');
         }, color: kGreen),
-      darkTextBtn('删除点', () {
-        Navigator.pop(context);
+      darkTextBtn('删除点', () async {
         if (sourceCid.isEmpty) {
-          st.removeLabel(label);
+          Navigator.pop(context);
+          st.removeLabel(label); // 草稿删除自带快照，可撤销
         } else {
-          st.removeOverlayLabel(sourceCid, label);
+          // 收藏点删除不可撤销，先确认；确认框叠在本弹窗之上。
+          if (!await confirmRemoveOverlayLabel(context, label)) return;
+          if (context.mounted) Navigator.pop(context);
+          await st.removeOverlayLabel(sourceCid, label);
         }
       }, color: TokC.danger),
       darkTextBtn('取消', () => Navigator.pop(context), color: kTextSub),
@@ -678,11 +771,21 @@ Future<void> showLabelProperties(
         label.portUsed = int.tryParse(portUsedCtl.text.trim()) ?? 0;
         label.attachments = attachments;
         label.iconColor = iconColor;
+        // 照片增删随保存提交：弹窗内只改本地 photos 列表，取消不生效；
+        // overlay 点走 updateOverlayLabel 写回收藏文件（旧代码照片即时
+        // updateLabel，overlay 时写的是草稿，收藏文件根本没更新）。
+        label.photoPaths = List<String>.from(photos);
         if (label.portTotal > 0 && label.portUsed > label.portTotal) {
           toast(context, '提示：已用端口超过端口总数，已保存，请核对');
         }
+        committed = true;
         Navigator.pop(context);
         if (sourceCid.isEmpty) {
+          // 懒压：内容真的变了才压旧快照（并清重做）；没变不产生空撤销步。
+          if (beforeSnap != null &&
+              st.currentSnapshotString != beforeSnap) {
+            st.pushUndoSnapshotString(beforeSnap);
+          }
           st.updateLabel(label);
         } else {
           st.updateOverlayLabel(sourceCid, label);
@@ -690,6 +793,20 @@ Future<void> showLabelProperties(
       }),
     ],
   );
+  if (!committed) {
+    // 取消/关闭：弹窗内新挂的照片与附件文件已拷贝进 photos/，但引用
+    // 没有提交——删掉这些孤儿文件，label 本身未被改动。
+    for (final rel in photos) {
+      if (!originalPhotos.contains(rel)) {
+        await PhotoService.deleteFile(rel);
+      }
+    }
+    for (final a in attachments) {
+      if (!originalAttachmentFiles.contains(a.file)) {
+        await PhotoService.deleteFile(a.file);
+      }
+    }
+  }
 }
 
 
@@ -699,9 +816,11 @@ Future<void> showLabelProperties(
 /// 设计模式不弹（连续打点不打断）；首点无上一点不弹。
 Future<void> showCompletionSegDialog(
     BuildContext context, AppState st, MapLabel label) async {
-  st.pushUndoSnapshot(); // 撤销只回退本次距离修改，不撤刚落的点
   final prev = st.previousChainLabel(label);
-  if (prev == null) return;
+  if (prev == null) return; // 无上一点不弹，也不能先压空快照清重做
+  // 懒压：打开只存旧快照，保存且内容变了才压（撤销只回退本次距离
+  // 修改，不撤刚落的点；跳过/无改动不产生空撤销步、不清重做）。
+  final beforeSnap = st.currentSnapshotString;
   final auto = GeoUtil.haversine(prev.lat, prev.lon, label.lat, label.lon);
   final distCtl = TextEditingController(
       text: (label.distanceM ?? auto).toStringAsFixed(1));
@@ -784,6 +903,9 @@ Future<void> showCompletionSegDialog(
         final sk = double.tryParse(slackCtl.text.trim());
         label.slackM = (sk != null && sk > 0) ? sk : 0;
         Navigator.pop(context);
+        if (st.currentSnapshotString != beforeSnap) {
+          st.pushUndoSnapshotString(beforeSnap);
+        }
         st.updateLabel(label);
       }),
     ],
@@ -793,8 +915,10 @@ Future<void> showCompletionSegDialog(
 // ---- 现场取证照片（奥维标签附件式） ----
 
 /// 属性对话框内的照片缩略图条：拍照/相册挂接，点击看大图，长按删除。
-Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
+Widget _photoStripSection(BuildContext context, MapLabel label,
     List<String> photos, void Function(void Function()) setSt) {
+  // 照片增删只改弹窗本地列表，随「保存」提交、取消不生效（旧代码即时
+  // updateLabel 落盘，取消也生效；overlay 点还写错到草稿）。
   return Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -809,11 +933,14 @@ Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
                   style: TextStyle(color: Color(0xFF78828E), fontSize: 12))
               : SizedBox(
                   height: 68,
-                  child: ListView.separated(
+                  // 横向 ListView（viewport）在 AlertDialog 算 intrinsic
+                  // 宽度时会抛错；照片数量有限，横向滚动 Row 即可。
+                  child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    itemCount: photos.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 6),
-                    itemBuilder: (c, i) => GestureDetector(
+                    child: Row(children: [
+                      for (var i = 0; i < photos.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 6),
+                        GestureDetector(
                       onTap: () => _showPhotoViewer(context, photos[i]),
                       onLongPress: () async {
                         final del = await showDialog<bool>(
@@ -823,7 +950,7 @@ Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
                             title: const Text('删除照片？',
                                 style: TextStyle(
                                     color: kTextMain, fontSize: 15)),
-                            content: Text('将同时删除照片文件，不可恢复。',
+                            content: Text('保存后移除该照片；点「取消」则不生效。照片文件保留，可在设置里清理孤儿文件。',
                                 style: const TextStyle(
                                     color: kTextSub, fontSize: 12)),
                             actions: [
@@ -840,10 +967,7 @@ Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
                           ),
                         );
                         if (del != true) return;
-                        await PhotoService.deleteFile(photos[i]);
-                        photos.removeAt(i);
-                        label.photoPaths = List<String>.from(photos);
-                        st.updateLabel(label);
+                        photos.removeAt(i); // 只改本地列表，保存才提交
                         setSt(() {});
                       },
                       child: ClipRRect(
@@ -866,8 +990,10 @@ Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
                                   height: 64,
                                   color: TokC.field),
                         ),
-                      ),
-                    ),
+                        ),
+                        ),
+                      ],
+                    ]),
                   ),
                 ),
         ),
@@ -877,13 +1003,13 @@ Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
           icon: Icon(PlatformCaps.hasCamera ? Icons.photo_camera : Icons.folder_open,
               color: kAccent, size: 22),
           onPressed: () => _pickAndAttachPhoto(
-              context, st, label, photos, ImageSource.camera, setSt),
+              context, label, photos, ImageSource.camera, setSt),
         ),
         IconButton(
           tooltip: '从相册选择',
           icon: const Icon(Icons.photo_library, color: kAccent, size: 22),
           onPressed: () => _pickAndAttachPhoto(
-              context, st, label, photos, ImageSource.gallery, setSt),
+              context, label, photos, ImageSource.gallery, setSt),
         ),
       ]),
     ],
@@ -892,7 +1018,6 @@ Widget _photoStripSection(BuildContext context, AppState st, MapLabel label,
 
 Future<void> _pickAndAttachPhoto(
     BuildContext context,
-    AppState st,
     MapLabel label,
     List<String> photos,
     ImageSource src,
@@ -922,9 +1047,7 @@ Future<void> _pickAndAttachPhoto(
       if (context.mounted) toast(context, '照片保存失败');
       return;
     }
-    photos.add(rel);
-    label.photoPaths = List<String>.from(photos);
-    st.updateLabel(label); // 即时落盘，不等「保存」
+    photos.add(rel); // 只进本地列表，保存才写 label.photoPaths 并落盘
     setSt(() {});
   } catch (e) {
     if (context.mounted) toast(context, '获取照片失败：$e');
@@ -1276,8 +1399,8 @@ Future<void> showExportDialog(BuildContext context, List<MapLabel> labels,
                 if (r.warnings.isNotEmpty) {
                   toast(context, 'DXF 警告：${r.warnings.join('；')}');
                 }
-                await shareFile(context, r.geojsonFile);
-                if (context.mounted) await shareFile(context, r.dxfFile);
+                // GeoJSON+DXF 一次分享带齐，不再连续弹两个分享面板。
+                await shareFiles(context, [r.geojsonFile, r.dxfFile]);
               } catch (e) {
                 if (context.mounted) toast(context, '导出失败：$e');
               }

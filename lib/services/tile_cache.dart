@@ -37,23 +37,68 @@ class CacheTileProvider extends TileProvider {
     return File('${d.path}/${x}_$y.tile');
   }
 
+  /// 测试注入的 HTTP GET（与 AmapClient.httpGetOverride 同模式）。
+  @visibleForTesting
+  static Future<http.Response> Function(Uri url,
+      {Map<String, String>? headers})? httpGetOverride;
+
+  /// 瓦片图片魔数校验：PNG / JPEG / WebP。
+  /// 拦截 captive portal 的 HTML 页、截断文件、错误页等坏字节——
+  /// 这类内容一旦落盘缓存，之后每次都读到坏瓦片且永不重抓。
+  @visibleForTesting
+  static bool isValidTileImage(List<int> b) {
+    if (b.length >= 8 &&
+        b[0] == 0x89 &&
+        b[1] == 0x50 && // P
+        b[2] == 0x4E && // N
+        b[3] == 0x47 && // G
+        b[4] == 0x0D &&
+        b[5] == 0x0A &&
+        b[6] == 0x1A &&
+        b[7] == 0x0A) {
+      return true; // PNG
+    }
+    if (b.length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+      return true; // JPEG
+    }
+    if (b.length >= 12 &&
+        b[0] == 0x52 && // R
+        b[1] == 0x49 && // I
+        b[2] == 0x46 && // F
+        b[3] == 0x46 && // F
+        b[8] == 0x57 && // W
+        b[9] == 0x45 && // E
+        b[10] == 0x42 && // B
+        b[11] == 0x50) {
+      return true; // WebP (RIFF....WEBP)
+    }
+    return false;
+  }
+
   Future<Uint8List> fetchBytes(TileCoordinates c) async {
     final f = await _cacheFile(c.z, c.x, c.y);
     if (f.existsSync()) {
       try {
         final b = await f.readAsBytes();
-        if (b.isNotEmpty) return b;
+        if (isValidTileImage(b)) return b;
+        // 坏瓦片（截断/HTML 错误页等）：删除后走网络重抓，绝不返回坏字节。
+        try {
+          await f.delete();
+        } catch (_) {}
       } catch (_) {}
     }
-    final res = await http
-        .get(Uri.parse(urlFor(c)), headers: headers)
+    final get = httpGetOverride ?? http.get;
+    final res = await get(Uri.parse(urlFor(c)), headers: headers)
         .timeout(const Duration(seconds: 20));
-    if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
-      throw HttpException('tile http ${res.statusCode}');
+    if (res.statusCode != 200 || !isValidTileImage(res.bodyBytes)) {
+      // 非图片响应不缓存，避免坏瓦片毒化磁盘缓存。
+      throw HttpException(
+          'tile http ${res.statusCode} / 非图片响应 ${res.bodyBytes.length}B');
     }
     final bytes = res.bodyBytes;
     try {
-      await f.writeAsBytes(bytes, flush: true);
+      // 原子写（临时文件+rename）：写一半断电不留截断瓦片。
+      await robustWriteBytes(f, bytes);
     } catch (_) {}
     return bytes;
   }

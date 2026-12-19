@@ -804,8 +804,7 @@ class DxfExporter {
             180 /
             math.pi;
         if (angle > 90 || angle < -90) angle += 180;
-        final segmentDistance =
-            b.distanceM ?? GeoUtil.haversine(a.lat, a.lon, b.lat, b.lon);
+        final segmentDistance = GeoUtil.segLenManualFirst(a, b);
         routeTotalLen += segmentDistance;
         chainCum += segmentDistance;
         final segText = GeoUtil.segTextFor(b, _formatDistNoUnit(segmentDistance),
@@ -3172,9 +3171,13 @@ class DxfExporter {
       if (y < rMinY) rMinY = y;
       if (y > rMaxY) rMaxY = y;
     }
-    final routeMinX = rMinX, routeMinY = rMinY;
-    final routeMaxX = rMaxX, routeMaxY = rMaxY;
-    final unitsPerMeter = scale / 1000.0;
+    final unitsPerMeter = scale / 1000.0; // 实地米 / 纸面单位（1:3000 → 3）
+    // rMinX 等是**实地米**跨幅，contentW/H 是**纸面单位**：分幅前必须
+    // 先把米跨幅除以 unitsPerMeter 换成纸面单位。旧实现米÷纸面混算，
+    // 1000m 线路在 1:3000 下本是 1 幅（333 纸面单位），却算成 3 幅，
+    // bbox 被放大到约 3.4km 宽。
+    final routeMinX = rMinX / unitsPerMeter, routeMinY = rMinY / unitsPerMeter;
+    final routeMaxX = rMaxX / unitsPerMeter, routeMaxY = rMaxY / unitsPerMeter;
     // 图框默认按 A3 横向（420×297）兜底，与 UI 默认一致。
     final frameW = frame?.width ?? 420.0;
     final frameH = frame?.height ?? 297.0;
@@ -3257,11 +3260,15 @@ class DxfExporter {
       if (hit) buildings.add(b);
     }
     final places = bm.places.where((p) => near(p.lat, p.lon)).toList();
+    // 周边要素（电力/水系）同样按走廊裁剪后透传。旧实现重建 BasemapData
+    // 时漏了 extras，走廊模式下电力/水系整层消失、报告也变回「未抓取」。
+    final extras = BasemapFetcher.cropExtrasToRoute(bm.extras, labels, rangeM);
 
     return BasemapData(
       roads: roads,
       buildings: buildings,
       places: places,
+      extras: extras,
       report: BasemapFetchReport(
         roads: DatasetReport(FetchState.ok,
             source: 'local+沿线路${rangeM.round()}m', count: roads.length),
@@ -3269,6 +3276,14 @@ class DxfExporter {
             source: 'local+沿线路${rangeM.round()}m', count: buildings.length),
         places: DatasetReport(FetchState.ok,
             source: 'local+沿线路${rangeM.round()}m', count: places.length),
+        // extras 报告保留原抓取状态/来源/错误，只把计数更新为裁剪后条数。
+        extras: DatasetReport(
+          bm.report.extras.state,
+          source: bm.report.extras.source,
+          error: bm.report.extras.error,
+          count: extras.length,
+          emptyAnswer: bm.report.extras.emptyAnswer,
+        ),
       ),
     );
   }
@@ -3469,10 +3484,12 @@ class DxfExporter {
   /// 把用到的图例库块写成 BLOCK 定义。
   ///
   /// 关键点：
-  /// 1. **基点 = 块几何中心**（组码 10/20）。图例库的块大多以 0,0 为对称中心，
-  ///    但拉线（`lx001` 在 x=0..10）不是；统一按几何中心设基点，INSERT 到地图点
-  ///    时符号自然居中，不需要每处再算偏移。
-  /// 2. 几何先**平移到基点坐标系**再写：块定义里写 `原坐标 - 中心`。
+  /// 1. 几何先平移成以几何中心为原点：块定义里写 `原坐标 - 中心`，
+  ///    INSERT 到地图点时符号自然居中（拉线 `lx001` 在 x=0..10 这类
+  ///    非对称块也一样）。
+  /// 2. **BLOCK 基点（组码 10/20）必须写 0,0**。DXF 渲染时实体坐标
+  ///    还要再减基点，几何已减过中心、基点再写中心就是双重偏移
+  ///    （非对称块整体偏一个中心距，对称块中心≈0 看不出来）。
   /// 3. 只用 R12 也认识的实体（LINE/CIRCLE/ARC/POLYLINE/TEXT）——归一化器
   ///    已经把 LWPOLYLINE/HATCH/SPLINE/ELLIPSE 降维过了。
   static void _appendCatalogBlocks(
@@ -3490,7 +3507,7 @@ class DxfExporter {
       for (final s in block.strokes) {
         _appendSymbolStroke(bc, s, bx, by);
       }
-      _appendBlockAt(c, version, id, b.toString(), bx, by);
+      _appendBlockAt(c, version, id, b.toString(), 0, 0);
     }
   }
 
@@ -3534,7 +3551,7 @@ class DxfExporter {
     _appendBlockAt(c, version, name, body, 0, 0);
   }
 
-  /// 写 BLOCK…ENDBLK，允许指定基点（图例库块按几何中心设基点）。
+  /// 写 BLOCK…ENDBLK，允许指定基点（图例库块几何已居中，基点写 0,0）。
   static void _appendBlockAt(_Ctx c, DxfVersion version, String name,
       String body, double baseX, double baseY) {
     final bx = _fmt(baseX), by = _fmt(baseY);
@@ -3557,8 +3574,8 @@ class DxfExporter {
 
   /// 写一个 INSERT（预置符号块用）。
   ///
-  /// 图例库块不走这里：它们的几何中心未必在 (0,0)（如拉线块整体在 x=0..10
-  /// 一侧），对齐靠 **BLOCK 定义里的基点**（组码 10/20），不是靠 INSERT 偏移
+  /// 图例库块不走这里：它们的几何在 BLOCK 定义里已平移到以中心为原点、
+  /// 基点写 0,0，对齐不靠 INSERT 偏移
   /// ——INSERT 的 11/21 是"属性对齐点"，不是几何平移，用了只会让块跑位。
   /// 该符号是否应**随线路方向旋转**。
   ///
@@ -3725,7 +3742,10 @@ class DxfExporter {
         (n.src.lat - baseLat) * scaleY,
       ];
       final proj = _projectOnChain(p0, trunkCart, cumMile);
-      if (proj[1] <= 200) {
+      // proj[1] 是纸面单位垂距（trunkCart 已除比例），换算成实地米
+      // 再与 200m 阈值比较（scaleY = 110540 / (比例/1000)）。
+      final projDistM = proj[1] * 110540.0 / scaleY;
+      if (projDistM <= 200) {
         n.x = proj[0];
       } else {
         n.x = n.parent?.x ?? 0;
@@ -3742,11 +3762,13 @@ class DxfExporter {
       final xs = band * bandW;
       final xe = math.min(totalMile, xs + bandW);
       final mainY = oyTop - 25 - band * 45;
-      // 主干粗线（按幅裁剪，宽 0.6）
-      final clipped = _clipChainByMile(trunkCart, cumMile, xs, xe);
+      // 主干粗线（按幅裁剪，宽 0.6）。横坐标一律用**里程**（与刻度、
+      // 箱体 n.x 同口径）：旧实现拿 _clipChainByMile 返回的笛卡尔纸面
+      // 坐标当里程用，1:3000 下主线只有刻度/箱体跨度的 1/3。
+      final clipped = _clipChainByMile(cumMile, xs, xe);
       if (clipped.length >= 2) {
         final pts = [
-          for (final p in clipped) [ox + p[0] - xs, mainY]
+          for (final m in clipped) [ox + m - xs, mainY]
         ];
         _appendPolyline(c, 'PeiXianTu', pts, width: 0.6, version: version);
       }
@@ -3830,33 +3852,20 @@ class DxfExporter {
     return [extMaxX, extMinY, extMaxY];
   }
 
-  /// 把折线链按里程区间 [xs, xe] 裁剪，端点处线性插值。
-  /// 返回 [起始里程, 途经里程…, 结束里程] 对应的链上点序列。
-  static List<List<double>> _clipChainByMile(List<List<double>> chainPts,
+  /// 把主干里程序列按区间 [xs, xe] 裁剪，返回本幅内的里程点序列
+  /// `[起始里程, 途经杆里程…, 结束里程]`（拉直图横坐标即里程，
+  /// 不再返回笛卡尔坐标，避免与刻度/箱体的里程口径混算）。
+  static List<double> _clipChainByMile(
       List<double> cumMile, double xs, double xe) {
-    if (chainPts.isEmpty) return [];
-    List<double> lerp(double mile) {
-      for (var i = 1; i < chainPts.length; i++) {
-        if (cumMile[i] >= mile) {
-          final span = cumMile[i] - cumMile[i - 1];
-          final t = span > 1e-9 ? (mile - cumMile[i - 1]) / span : 0.0;
-          return [
-            chainPts[i - 1][0] + t * (chainPts[i][0] - chainPts[i - 1][0]),
-            chainPts[i - 1][1] + t * (chainPts[i][1] - chainPts[i - 1][1]),
-          ];
-        }
-      }
-      return chainPts.last;
+    if (cumMile.isEmpty || cumMile.last < xs || cumMile.first > xe) {
+      return const [];
     }
-
-    final out = <List<double>>[];
-    if (cumMile.last < xs || cumMile.first > xe) return out;
-    out.add(lerp(xs));
-    for (var i = 0; i < chainPts.length; i++) {
-      if (cumMile[i] > xs && cumMile[i] < xe) out.add(chainPts[i]);
-    }
-    out.add(lerp(xe));
-    return out;
+    return [
+      xs,
+      for (final m in cumMile)
+        if (m > xs && m < xe) m,
+      xe,
+    ];
   }
 
   /// 段距（标注优先口径）——唯一实现见 [GeoUtil.segLenLabelFirst]。
@@ -3985,8 +3994,12 @@ class DxfExporter {
       return math.sqrt((point[0] - lineStart[0]) * (point[0] - lineStart[0]) +
           (point[1] - lineStart[1]) * (point[1] - lineStart[1]));
     }
-    final double t = ((point[0] - lineStart[0]) * dx + (point[1] - lineStart[1]) * dy) /
-        (dx * dx + dy * dy);
+    // 点到**线段**距离：投影参数钳制到 [0,1]，不用无限直线垂距
+    // （投影落在段外时垂距低估偏离，抽稀会误删拐点；与 geo simplify 同口径）。
+    final double t = (((point[0] - lineStart[0]) * dx +
+                (point[1] - lineStart[1]) * dy) /
+            (dx * dx + dy * dy))
+        .clamp(0.0, 1.0);
     final double projectionX = lineStart[0] + t * dx;
     final double projectionY = lineStart[1] + t * dy;
     final double dxProj = point[0] - projectionX;

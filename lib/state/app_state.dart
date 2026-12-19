@@ -41,6 +41,7 @@ class AppState extends ChangeNotifier {
   static const prefCustom = 'customSources';
   static const prefFmt = 'coordFmt';
   static const prefVisible = 'visibleCids';
+  static const prefActiveCid = 'activeCollectionId';
   static const prefCam = 'camera';
   static const prefCompass = 'compassMode';
   static const prefAutoNum = 'autoNumber';
@@ -267,6 +268,13 @@ class AppState extends ChangeNotifier {
     if (tpl != null) _applyTemplateSilently(tpl);
 
     await refreshCollections();
+    // 恢复「正在编辑哪个收藏」：重启后继续改仍回写原工程，不分叉成 (2)
+    final savedCid = prefs.getString(prefActiveCid) ?? '';
+    if (savedCid.isNotEmpty &&
+        collections.any((m) => m.id == savedCid)) {
+      activeCollectionId = savedCid;
+      _openedForEdit = true;
+    }
     await _loadVisibleOverlays();
 
     _inited = true;
@@ -762,6 +770,17 @@ class AppState extends ChangeNotifier {
 
   bool get canUndoSnapshot => _undoSnapshots.isNotEmpty;
 
+  /// 当前草稿快照字符串（弹窗打开时先存，保存时比对实现懒压）。
+  String get currentSnapshotString =>
+      jsonEncode(labels.map((e) => e.toJson()).toList());
+
+  /// 压入指定快照字符串（懒压：内容确有变化时才调用，清重做栈）。
+  void pushUndoSnapshotString(String snap) {
+    _undoSnapshots.add(snap);
+    if (_undoSnapshots.length > _undoLimit) _undoSnapshots.removeAt(0);
+    _redoSnapshots.clear();
+  }
+
   /// 是否可重做。
   bool get canRedo => _redoSnapshots.isNotEmpty;
 
@@ -934,6 +953,7 @@ class AppState extends ChangeNotifier {
   void startNewDraft() {
     activeCollectionId = '';
     _openedForEdit = false;
+    _prefs?.remove(prefActiveCid);
     _chainBroken = true; // 新建空白工程：从零开始画
     clearDraft();
     projectName = '';
@@ -1517,7 +1537,9 @@ class AppState extends ChangeNotifier {
           : RouteLayout.destination(last.lat, last.lon, bearing, acc);
       final d = spacings[i];
       final f = [1.0, 10.0, 100.0][autoRouteDecimals.clamp(0, 2)];
-      _autoRoutePole(p[0], p[1], (d * f).roundToDouble() / f);
+      final shown = (d * f).roundToDouble() / f;
+      _autoRoutePole(
+          p[0], p[1], shown > autoRouteMaxM ? autoRouteMaxM : shown);
       added++;
     }
     _saveDraft();
@@ -1589,6 +1611,7 @@ class AppState extends ChangeNotifier {
     editModeName = meta.editMode;
     activeCollectionId = meta.id;
     _openedForEdit = true;
+    prefs.setString(prefActiveCid, meta.id);
     _chainBroken = true; // 打开收藏：新打的第一笔绝不接在收藏末端
     mode = AppMode.edit;
     // 收藏打开即作为草稿继续编辑（保存时覆盖原收藏）
@@ -1620,6 +1643,7 @@ class AppState extends ChangeNotifier {
     // 保存后复位：下一次保存是全新工程，不会误覆盖
     activeCollectionId = '';
     _openedForEdit = false;
+    _prefs?.remove(prefActiveCid);
     labels = [];
     mode = AppMode.view;
     await refreshCollections();
@@ -1651,6 +1675,13 @@ class AppState extends ChangeNotifier {
   /// 额外：清理可见集合、刷新列表、通知同步器（服务端软删除 rev+1）。
   /// 同步器应用远端删除仍走 store.deleteCollection 硬删，不受影响。
   Future<void> deleteCollection(String cid) async {
+    if (cid == activeCollectionId) {
+      // 删除正在编辑的工程：脱离编辑态，草稿保留为未保存新工程，
+      // 防止继续打点写进已删文件、保存时把工程复活与回收站双份。
+      activeCollectionId = '';
+      _openedForEdit = false;
+      _prefs?.remove(prefActiveCid);
+    }
     await store.trashCollection(cid);
     visibleCids.remove(cid);
     overlayLabels.remove(cid);

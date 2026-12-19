@@ -40,9 +40,7 @@ class PhotoBookExporter {
       if (i > 0 &&
           l.lineGroupId.isNotEmpty &&
           labels[i - 1].lineGroupId == l.lineGroupId) {
-        final d = l.distanceM ??
-            GeoUtil.haversine(
-                labels[i - 1].lat, labels[i - 1].lon, l.lat, l.lon);
+        final d = GeoUtil.segLenManualFirst(labels[i - 1], l);
         dist = d.toStringAsFixed(1);
       }
       final attachCaptions = [

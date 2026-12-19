@@ -44,7 +44,7 @@ class KmlExporter {
         for (var k = 1; k < chain.length; k++) {
           final a = chain[k - 1];
           final b = chain[k];
-          final d = b.distanceM ?? GeoUtil.haversine(a.lat, a.lon, b.lat, b.lon);
+          final d = GeoUtil.segLenManualFirst(a, b);
           final mLat = (a.lat + b.lat) / 2;
           final mLon = (a.lon + b.lon) / 2;
           sb.write('  <Placemark>\n');

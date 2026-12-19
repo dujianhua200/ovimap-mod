@@ -126,10 +126,14 @@ class GeoJsonImporter {
       return inB(cy, cx);
     }).toList();
     final places = bm.places.where((p) => inB(p.lat, p.lon)).toList();
+    // 周边要素（电力/水系）按同一 bbox 裁剪后透传，不丢弃（报告保留
+    // 原状态/来源/错误，计数更新为裁剪后条数）。
+    final extras = BasemapFetcher.cropExtrasToBbox(bm.extras, bbox);
     return BasemapData(
       roads: roads,
       buildings: buildings,
       places: places,
+      extras: extras,
       report: BasemapFetchReport(
         roads: DatasetReport(FetchState.ok,
             source: 'local', count: roads.length),
@@ -137,6 +141,13 @@ class GeoJsonImporter {
             source: 'local', count: buildings.length),
         places: DatasetReport(FetchState.ok,
             source: 'local', count: places.length),
+        extras: DatasetReport(
+          bm.report.extras.state,
+          source: bm.report.extras.source,
+          error: bm.report.extras.error,
+          count: extras.length,
+          emptyAnswer: bm.report.extras.emptyAnswer,
+        ),
       ),
     );
   }
@@ -319,6 +330,8 @@ class GeoJsonImporter {
       roads: roads,
       buildings: buildings,
       places: places,
+      // 周边要素（电力/水系）不参与上限截断，原样透传（报告同口径保留）。
+      extras: bm.extras,
       report: BasemapFetchReport(
         roads: DatasetReport(FetchState.ok,
             source: 'local', count: roads.length),
@@ -326,6 +339,7 @@ class GeoJsonImporter {
             source: 'local', count: buildings.length),
         places: DatasetReport(FetchState.ok,
             source: 'local', count: places.length),
+        extras: bm.report.extras,
       ),
     );
   }

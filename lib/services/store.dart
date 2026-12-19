@@ -48,22 +48,53 @@ class CollectionMeta {
     this.deletedAt = 0,
   });
 
+  // 字段容错强转：一字段类型错（如旧版/远端把数字写成字符串、把字符串
+  // 写成数字）只回退该字段默认值，绝不整条抛错导致整个索引列表消失。
+  static String _asString(Object? v, [String fallback = '']) {
+    if (v is String) return v;
+    if (v is num || v is bool) return '$v';
+    return fallback;
+  }
+
+  static int _asInt(Object? v) {
+    if (v is num) return v.toInt();
+    if (v is String) {
+      return int.tryParse(v.trim()) ??
+          double.tryParse(v.trim())?.toInt() ??
+          0;
+    }
+    if (v is bool) return v ? 1 : 0;
+    return 0;
+  }
+
+  static double _asDouble(Object? v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v.trim()) ?? 0;
+    return 0;
+  }
+
   factory CollectionMeta.fromJson(Map<String, dynamic> o) => CollectionMeta(
-        id: (o['id'] as String?) ?? '',
-        name: (o['name'] as String?) ?? '',
-        kind: (o['kind'] as String?) ?? 'label',
-        count: (o['count'] as num?)?.toInt() ?? 0,
-        folder: (o['folder'] as String?) ?? (o['folderId'] as String?) ?? '',
-        editMode: (o['editMode'] as String?) ?? 'design',
-        createdAt: (o['createdAt'] as num?)?.toInt() ?? 0,
-        color: (o['color'] as num?)?.toInt() ?? 0,
-        width: (o['width'] as num?)?.toDouble() ?? 0,
-        desc: (o['desc'] as String?) ?? '',
-        rev: (o['rev'] as num?)?.toInt() ?? 0,
-        updatedAt: (o['updatedAt'] as num?)?.toInt() ?? 0,
-        lastDeviceId: (o['lastDeviceId'] as String?) ?? '',
-        lastDeviceName: (o['lastDeviceName'] as String?) ?? '',
-        deletedAt: (o['deletedAt'] as num?)?.toInt() ?? 0,
+        id: _asString(o['id']),
+        name: _asString(o['name']),
+        kind: _asString(o['kind'], 'label').isEmpty
+            ? 'label'
+            : _asString(o['kind'], 'label'),
+        count: _asInt(o['count']),
+        folder: _asString(o['folder']).isNotEmpty
+            ? _asString(o['folder'])
+            : _asString(o['folderId']),
+        editMode: _asString(o['editMode'], 'design').isEmpty
+            ? 'design'
+            : _asString(o['editMode'], 'design'),
+        createdAt: _asInt(o['createdAt']),
+        color: _asInt(o['color']),
+        width: _asDouble(o['width']),
+        desc: _asString(o['desc']),
+        rev: _asInt(o['rev']),
+        updatedAt: _asInt(o['updatedAt']),
+        lastDeviceId: _asString(o['lastDeviceId']),
+        lastDeviceName: _asString(o['lastDeviceName']),
+        deletedAt: _asInt(o['deletedAt']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -99,9 +130,22 @@ class DraftMeta {
   String editMode = 'design';
 }
 
+/// 收藏内容文件存在但损坏（JSON 解析失败 / 结构不对 / 标签条目坏）。
+///
+/// 与「文件不存在 / 真空工程（labels 为空列表）」严格区分：后两者
+/// [LabelStore.loadCollection] 返回空列表；损坏时抛本异常，调用方
+/// 绝不能把空列表当真空工程再覆写回去（那会把可抢救的数据清掉）。
+class CollectionCorruptException implements Exception {
+  final String cid;
+  final Object? cause;
+  const CollectionCorruptException(this.cid, [this.cause]);
+  @override
+  String toString() => 'CollectionCorruptException($cid): $cause';
+}
+
 /// 数据持久化：草稿、收藏（标签/轨迹/测量数据）、文件夹。
 /// 与旧版 Java 应用共用同一数据目录（同 applicationId），实现数据无缝迁移：
-///   <external-files>/ovimap/labels/  draft.json / collection_*.json / index.json / folders.json
+///   `<external-files>/ovimap/labels/`  draft.json / collection_*.json / index.json / folders.json
 class LabelStore {
   LabelStore._();
   static final LabelStore instance = LabelStore._();
@@ -145,31 +189,78 @@ class LabelStore {
     } catch (_) {}
   }
 
-  /// 读主文件；损坏/缺失但备份完好时，用备份恢复主文件并返回备份内容。
-  Future<String?> _readWithRecovery(File f) async {
+  static bool _isMapList(Object? v) =>
+      v is List && v.every((e) => e is Map);
+
+  /// 草稿结构：对象且含 labels 列表（条目须为对象）。
+  /// 仅 JSON 可解析不够——`{}`/`[]` 这类结构错文件若当好文件返回，
+  /// 上层会把空当真空并在下一次保存时覆写掉备份里的数据。
+  static bool _validDraft(Object? o) =>
+      o is Map && _isMapList(o['labels']);
+
+  /// 索引/回收站结构：对象且含 items 列表；兼容旧版纯数组格式。
+  /// 条目不必全是对象——单条坏在读取层跳过，不因此整表回退备份。
+  static bool _validItems(Object? o) =>
+      o is List || (o is Map && o['items'] is List);
+
+  /// 文件夹结构：纯数组（单条坏在读取层跳过，同上）。
+  static bool _validFolders(Object? o) => o is List;
+
+  /// 读主文件；损坏/缺失/结构错但备份完好时，用备份恢复主文件并返回备份内容。
+  /// [validate] 对解码后的结构做校验，不通过与解析失败同等对待（走备份恢复）。
+  Future<String?> _readWithRecovery(File f,
+      {bool Function(Object? decoded)? validate}) async {
+    bool ok(String s) {
+      final decoded = jsonDecode(s); // 校验可解析
+      return validate == null || validate(decoded);
+    }
+
     try {
       if (f.existsSync()) {
         final s = await f.readAsString();
-        jsonDecode(s); // 校验可解析
-        return s;
+        if (ok(s)) return s;
       }
     } catch (_) {}
     final bak = _backupOf(f);
     try {
       if (bak.existsSync()) {
         final s = await bak.readAsString();
-        jsonDecode(s);
-        await robustWriteAsString(f, s); // 恢复主文件
-        return s;
+        if (ok(s)) {
+          await robustWriteAsString(f, s); // 恢复主文件
+          return s;
+        }
       }
     } catch (_) {}
     return null;
   }
 
+  /// id → 文件名片段净化：去掉路径分隔符与 NUL，防 `../` 穿越出 labels 目录。
+  /// 其余字符原样保留（旧工程 id 含中文等字符时文件名不变、不孤儿化）。
+  /// 文件名恒带 `collection_` 前缀与 `.json` 后缀，净化后必落在 labels 内。
+  static String _fileId(String cid) =>
+      cid.replaceAll(RegExp(r'[/\\\x00]'), '_');
+
+  File _collectionFile(Directory dir, String cid, {bool trash = false}) =>
+      File('${dir.path}/${trash ? 'trash_collection' : 'collection'}_'
+          '${_fileId(cid)}.json');
+
+  Future<void>? _dailyBackupInFlight;
+  static int _dailyTmpSeq = 0;
+
   /// 每日自动备份：把 labels 下全部工程 JSON 复制到
   /// labels/auto_backup/<日期>/，保留最近 7 份。启动时调用，
   /// 同一天重复调用直接跳过。失败静默（绝不阻塞启动）。
-  Future<void> ensureDailyBackup() async {
+  ///
+  /// 先全部复制到同目录下的临时目录，全部成功才改名为日期目录：
+  /// 复制中途失败/断电只会留下临时目录（下次启动清掉重做），
+  /// 绝不留一个不完整的日期目录冒充完整备份、导致当天不再重试。
+  Future<void> ensureDailyBackup() {
+    return _dailyBackupInFlight ??= _ensureDailyBackup().whenComplete(() {
+      _dailyBackupInFlight = null;
+    });
+  }
+
+  Future<void> _ensureDailyBackup() async {
     try {
       final dir = await labelsDir();
       final now = DateTime.now();
@@ -177,24 +268,58 @@ class LabelStore {
           '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final root = Directory('${dir.path}/auto_backup');
       final today = Directory('${root.path}/$stamp');
-      if (!today.existsSync()) {
-        await today.create(recursive: true);
-        await for (final e in dir.list()) {
-          if (e is File && e.path.endsWith('.json')) {
-            final name = e.uri.pathSegments.last;
-            await e.copy('${today.path}/$name');
-          }
+      if (!root.existsSync()) await root.create(recursive: true);
+      // 清掉上次中断留下的临时目录（不完整备份，绝不当完整份保留）。
+      for (final e in root.listSync()) {
+        if (e is Directory &&
+            e.uri.pathSegments.where((x) => x.isNotEmpty).last
+                .startsWith('.tmp-')) {
+          try {
+            await e.delete(recursive: true);
+          } catch (_) {}
         }
       }
-      if (root.existsSync()) {
-        final days = root
-            .listSync()
-            .whereType<Directory>()
-            .toList()
-          ..sort((a, b) => b.path.compareTo(a.path));
-        for (final d in days.skip(7)) {
-          await d.delete(recursive: true);
+      if (!today.existsSync()) {
+        final tmp =
+            Directory('${root.path}/.tmp-$stamp-${_dailyTmpSeq++}');
+        try {
+          await tmp.create(recursive: true);
+          final files = dir
+              .listSync()
+              .whereType<File>()
+              .where((e) => e.path.endsWith('.json'))
+              .toList();
+          for (final e in files) {
+            final name = e.uri.pathSegments.last;
+            await e.copy('${tmp.path}/$name');
+          }
+          try {
+            await tmp.rename(today.path);
+          } catch (_) {
+            // 改名失败（如并发下 today 已出现）：删临时份，不留半成品。
+            try {
+              await tmp.delete(recursive: true);
+            } catch (_) {}
+            rethrow;
+          }
+        } catch (_) {
+          try {
+            if (tmp.existsSync()) await tmp.delete(recursive: true);
+          } catch (_) {}
+          rethrow;
         }
+      }
+      // 只按日期目录保留最近 7 份（临时目录不计入、不误删）。
+      final dateRe = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+      final days = root
+          .listSync()
+          .whereType<Directory>()
+          .where((d) => dateRe.hasMatch(
+              d.uri.pathSegments.where((x) => x.isNotEmpty).last))
+          .toList()
+        ..sort((a, b) => b.path.compareTo(a.path));
+      for (final d in days.skip(7)) {
+        await d.delete(recursive: true);
       }
     } catch (_) {}
   }
@@ -226,25 +351,45 @@ class LabelStore {
     final meta = DraftMeta();
     try {
       final dir = await labelsDir();
-      final raw = await _readWithRecovery(File('${dir.path}/draft.json'));
+      final raw = await _readWithRecovery(File('${dir.path}/draft.json'),
+          validate: _validDraft);
       if (raw == null) return meta;
       final o = jsonDecode(raw) as Map<String, dynamic>;
-      meta.projectName = (o['projectName'] as String?) ?? '';
-      meta.folderId = (o['folderId'] as String?) ?? '';
-      meta.editMode = (o['editMode'] as String?) ?? 'design';
+      meta.projectName = CollectionMeta._asString(o['projectName']);
+      meta.folderId = CollectionMeta._asString(o['folderId']);
+      meta.editMode = CollectionMeta._asString(o['editMode'], 'design');
     } catch (_) {}
     return meta;
   }
 
   Future<List<MapLabel>> loadDraft() async {
-    try {
-      final dir = await labelsDir();
-      final raw = await _readWithRecovery(File('${dir.path}/draft.json'));
-      if (raw == null) return [];
+    List<MapLabel> parse(String raw) {
       final o = jsonDecode(raw) as Map<String, dynamic>;
       return (o['labels'] as List)
-          .map((e) => MapLabel.fromJson(e as Map<String, dynamic>))
+          .map((e) => MapLabel.fromJson(
+              Map<String, dynamic>.from(e as Map)))
           .toList();
+    }
+
+    try {
+      final dir = await labelsDir();
+      final f = File('${dir.path}/draft.json');
+      final raw = await _readWithRecovery(f, validate: _validDraft);
+      if (raw == null) return [];
+      try {
+        return parse(raw);
+      } catch (_) {
+        // 结构对但标签字段坏（如 lat 写成字符串）：再试双份备份，
+        // 备份能解析则恢复主文件，绝不直接把空草稿交出去被覆写。
+        final bak = _backupOf(f);
+        if (bak.existsSync()) {
+          final bakRaw = await bak.readAsString();
+          final labels = parse(bakRaw);
+          await robustWriteAsString(f, bakRaw);
+          return labels;
+        }
+        rethrow;
+      }
     } catch (_) {
       return [];
     }
@@ -266,14 +411,18 @@ class LabelStore {
     final list = <Folder>[const Folder('', '默认')];
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/folders.json');
-      if (!f.existsSync()) return list;
-      final arr = jsonDecode(await f.readAsString()) as List;
-      for (final o in arr.cast<Map<String, dynamic>>()) {
+      // 主文件损坏/结构错时从双份备份恢复（与草稿/索引同一模式）。
+      final raw = await _readWithRecovery(File('${dir.path}/folders.json'),
+          validate: _validFolders);
+      if (raw == null) return list;
+      final arr = jsonDecode(raw) as List;
+      for (final e in arr) {
+        if (e is! Map) continue; // 单条坏不拖垮整表
+        final o = Map<String, dynamic>.from(e);
         list.add(Folder(
-          (o['id'] as String?) ?? '',
-          (o['name'] as String?) ?? '文件夹',
-          (o['parentId'] as String?) ?? '',
+          CollectionMeta._asString(o['id']),
+          CollectionMeta._asString(o['name'], '文件夹'),
+          CollectionMeta._asString(o['parentId']),
         ));
       }
     } catch (_) {}
@@ -351,8 +500,9 @@ class LabelStore {
     try {
       final items = await _loadIndexItems();
       for (final o in items) {
-        final itemFolder =
-            (o['folder'] as String?) ?? (o['folderId'] as String?) ?? '';
+        final itemFolder = CollectionMeta._asString(o['folder']).isNotEmpty
+            ? CollectionMeta._asString(o['folder'])
+            : CollectionMeta._asString(o['folderId']);
         if (doomed.contains(itemFolder)) {
           o['folder'] = parentId;
           o['folderId'] = parentId;
@@ -371,7 +521,7 @@ class LabelStore {
           .where((f) => f.id.isNotEmpty)
           .map((f) => {'id': f.id, 'name': f.name, 'parentId': f.parentId})
           .toList();
-      await robustWriteAsString(File('${dir.path}/folders.json'), jsonEncode(arr));
+      await _writeWithBackup(File('${dir.path}/folders.json'), jsonEncode(arr));
     } catch (_) {}
   }
 
@@ -389,18 +539,24 @@ class LabelStore {
 
   Future<List<Map<String, dynamic>>> _loadIndexItems() async {
     final dir = await labelsDir();
-    final raw = await _readWithRecovery(File('${dir.path}/index.json'));
+    final raw = await _readWithRecovery(File('${dir.path}/index.json'),
+        validate: _validItems);
     if (raw == null) return [];
     final s = raw.trim();
     final dynamic decoded = jsonDecode(s);
+    final List<dynamic> items;
     if (decoded is List) {
-      // 兼容旧格式（纯数组）
-      return decoded.cast<Map<String, dynamic>>().map((e) => Map<String, dynamic>.from(e)).toList();
+      items = decoded; // 兼容旧格式（纯数组）
+    } else {
+      final v = (decoded as Map)['items'];
+      if (v is! List) return [];
+      items = v;
     }
-    final root = decoded as Map<String, dynamic>;
-    final items = root['items'];
-    if (items is! List) return [];
-    return items.cast<Map<String, dynamic>>().map((e) => Map<String, dynamic>.from(e)).toList();
+    // 单条非对象只跳过该条，不整表消失。
+    return [
+      for (final e in items)
+        if (e is Map) Map<String, dynamic>.from(e),
+    ];
   }
 
   Future<void> _saveIndexItems(List<Map<String, dynamic>> items) async {
@@ -414,7 +570,7 @@ await _writeWithBackup(
   /// 仅更新收藏文件中的 labels（拓扑连接编辑保存用），不动索引元数据。
   Future<void> saveCollectionLabels(String cid, List<MapLabel> labels) async {
     final dir = await labelsDir();
-    final f = File('${dir.path}/collection_$cid.json');
+    final f = _collectionFile(dir, cid);
     if (!f.existsSync()) return;
     try {
       final o =
@@ -424,27 +580,53 @@ await _writeWithBackup(
     } catch (_) {}
   }
 
+  /// 读取收藏标签。
+  ///
+  /// - 文件不存在 / labels 为空列表（真空工程）→ 返回 `[]`；
+  /// - 文件存在但损坏（解析失败、结构不对、条目坏）→ 抛
+  ///   [CollectionCorruptException]。**绝不把损坏伪装成空工程**：
+  ///   调用方（打开编辑、标记追加、导入箱体等）拿到空列表后会再
+  ///   保存覆写，把原本可抢救的数据彻底清掉。只读展示类调用方
+  ///   若不想处理异常，用 [tryLoadCollection]。
   Future<List<MapLabel>> loadCollection(String cid) async {
+    final dir = await labelsDir();
+    final f = _collectionFile(dir, cid);
+    if (!f.existsSync()) return [];
     try {
-      final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
-      if (!f.existsSync()) return [];
-      final o = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      return (o['labels'] as List)
-          .map((e) => MapLabel.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return [];
+      final decoded = jsonDecode(await f.readAsString());
+      if (decoded is! Map || decoded['labels'] is! List) {
+        throw const FormatException('collection 缺少 labels 列表');
+      }
+      return [
+        for (final e in decoded['labels'] as List)
+          if (e is Map)
+            MapLabel.fromJson(Map<String, dynamic>.from(e))
+          else
+            throw const FormatException('labels 条目不是对象'),
+      ];
+    } catch (e) {
+      throw CollectionCorruptException(cid, e);
+    }
+  }
+
+  /// [loadCollection] 的容错版：损坏返回 `null`（与真空 `[]` 区分），
+  /// 供只读展示/叠加层等不回写数据的调用方使用。
+  Future<List<MapLabel>?> tryLoadCollection(String cid) async {
+    try {
+      return await loadCollection(cid);
+    } on CollectionCorruptException {
+      return null;
     }
   }
 
   Future<String> loadCollectionKind(String cid) async {
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
+      final f = _collectionFile(dir, cid);
       if (!f.existsSync()) return kindLabel;
       final o = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      return (o['kind'] as String?) ?? kindLabel;
+      final k = CollectionMeta._asString(o['kind']);
+      return k.isEmpty ? kindLabel : k;
     } catch (_) {
       return kindLabel;
     }
@@ -453,10 +635,10 @@ await _writeWithBackup(
   Future<String> loadCollectionName(String cid) async {
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
+      final f = _collectionFile(dir, cid);
       if (!f.existsSync()) return '';
       final o = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      return (o['name'] as String?) ?? '';
+      return CollectionMeta._asString(o['name']);
     } catch (_) {
       return '';
     }
@@ -465,10 +647,10 @@ await _writeWithBackup(
   Future<void> deleteCollection(String cid) async {
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
+      final f = _collectionFile(dir, cid);
       if (f.existsSync()) f.deleteSync();
       final items = await _loadIndexItems();
-      final out = items.where((m) => cid != (m['id'] as String?)).toList();
+      final out = items.where((m) => cid != CollectionMeta._asString(m['id'])).toList();
       await _saveIndexItems(out);
     } catch (_) {}
   }
@@ -477,16 +659,18 @@ await _writeWithBackup(
 
   Future<List<Map<String, dynamic>>> _loadTrashItems() async {
     final dir = await labelsDir();
-    final f = File('${dir.path}/trash.json');
-    if (!f.existsSync()) return [];
     try {
-      final decoded = jsonDecode((await f.readAsString()).trim());
+      // 主文件损坏/结构错时从双份备份恢复（回收站条目丢了=工程找不回）。
+      final raw = await _readWithRecovery(File('${dir.path}/trash.json'),
+          validate: _validItems);
+      if (raw == null) return [];
+      final decoded = jsonDecode(raw.trim());
       final items = decoded is Map ? decoded['items'] : decoded;
       if (items is! List) return [];
-      return items
-          .cast<Map<String, dynamic>>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      return [
+        for (final e in items)
+          if (e is Map) Map<String, dynamic>.from(e),
+      ];
     } catch (_) {
       return [];
     }
@@ -494,7 +678,7 @@ await _writeWithBackup(
 
   Future<void> _saveTrashItems(List<Map<String, dynamic>> items) async {
     final dir = await labelsDir();
-    await robustWriteAsString(
+    await _writeWithBackup(
         File('${dir.path}/trash.json'), jsonEncode({'items': items}));
   }
 
@@ -502,18 +686,18 @@ await _writeWithBackup(
   Future<bool> trashCollection(String cid) async {
     try {
       final items = await _loadIndexItems();
-      final idx = items.indexWhere((m) => cid == (m['id'] as String?));
+      final idx = items.indexWhere((m) => cid == CollectionMeta._asString(m['id']));
       if (idx < 0) return false;
       final entry = Map<String, dynamic>.from(items.removeAt(idx));
       entry['deletedAt'] = DateTime.now().millisecondsSinceEpoch;
       final trash = await _loadTrashItems();
-      trash.removeWhere((m) => cid == (m['id'] as String?));
+      trash.removeWhere((m) => cid == CollectionMeta._asString(m['id']));
       trash.add(entry);
       await _saveIndexItems(items);
       await _saveTrashItems(trash);
       final dir = await labelsDir();
-      final src = File('${dir.path}/collection_$cid.json');
-      final dst = File('${dir.path}/trash_collection_$cid.json');
+      final src = _collectionFile(dir, cid);
+      final dst = _collectionFile(dir, cid, trash: true);
       if (dst.existsSync()) dst.deleteSync();
       if (src.existsSync()) src.renameSync(dst.path);
       return true;
@@ -533,19 +717,19 @@ await _writeWithBackup(
   Future<bool> restoreCollection(String cid) async {
     try {
       final trash = await _loadTrashItems();
-      final idx = trash.indexWhere((m) => cid == (m['id'] as String?));
+      final idx = trash.indexWhere((m) => cid == CollectionMeta._asString(m['id']));
       if (idx < 0) return false;
       final entry = Map<String, dynamic>.from(trash.removeAt(idx))
         ..remove('deletedAt');
       final items = await _loadIndexItems();
-      if (!items.any((m) => cid == (m['id'] as String?))) {
+      if (!items.any((m) => cid == CollectionMeta._asString(m['id']))) {
         items.add(entry);
         await _saveIndexItems(items);
       }
       await _saveTrashItems(trash);
       final dir = await labelsDir();
-      final src = File('${dir.path}/trash_collection_$cid.json');
-      final dst = File('${dir.path}/collection_$cid.json');
+      final src = _collectionFile(dir, cid, trash: true);
+      final dst = _collectionFile(dir, cid);
       if (src.existsSync()) {
         if (dst.existsSync()) dst.deleteSync();
         src.renameSync(dst.path);
@@ -560,10 +744,10 @@ await _writeWithBackup(
   Future<void> purgeCollection(String cid) async {
     try {
       final trash = await _loadTrashItems();
-      trash.removeWhere((m) => cid == (m['id'] as String?));
+      trash.removeWhere((m) => cid == CollectionMeta._asString(m['id']));
       await _saveTrashItems(trash);
       final dir = await labelsDir();
-      final f = File('${dir.path}/trash_collection_$cid.json');
+      final f = _collectionFile(dir, cid, trash: true);
       if (f.existsSync()) f.deleteSync();
     } catch (_) {}
   }
@@ -576,7 +760,7 @@ await _writeWithBackup(
   Future<String?> readCollectionRaw(String cid) async {
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
+      final f = _collectionFile(dir, cid);
       if (!f.existsSync()) return null;
       return await f.readAsString();
     } catch (_) {
@@ -589,7 +773,7 @@ await _writeWithBackup(
   Future<void> writeSyncTag(String cid, Map<String, dynamic> syncTag) async {
     try {
       final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
+      final f = _collectionFile(dir, cid);
       if (!f.existsSync()) return;
       final o =
           Map<String, dynamic>.from(jsonDecode(await f.readAsString()) as Map);
@@ -611,32 +795,41 @@ await _writeWithBackup(
     required CollectionMeta meta,
     Map<String, dynamic>? syncTag,
   }) async {
-    final dir = await labelsDir();
-    Map<String, dynamic> o;
+    // 先校验后落盘：payload 解析失败/无 labels 列表时中止并抛错，
+    // 绝不把空对象写进本地工程文件（会清掉本地数据），也不动索引。
+    // 调用方（SyncController）已有 catch，抛错可避免误标 synced。
+    final Map<String, dynamic> o;
     try {
-      o = Map<String, dynamic>.from(jsonDecode(payload) as Map);
-    } catch (_) {
-      o = <String, dynamic>{};
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map || decoded['labels'] is! List ||
+          !(decoded['labels'] as List).every((e) => e is Map)) {
+        throw const FormatException('远端 payload 缺少 labels 列表');
+      }
+      o = Map<String, dynamic>.from(decoded);
+    } on FormatException {
+      rethrow;
+    } catch (e) {
+      throw FormatException('远端 payload 解析失败: $e');
     }
+    final dir = await labelsDir();
     o['id'] = cid;
     if (meta.name.isNotEmpty) o['name'] = meta.name;
     o['kind'] = meta.kind;
     o['folderId'] = meta.folder;
     o['editMode'] = meta.editMode;
     o['finished'] = true;
-    o['createdAt'] = (o['createdAt'] as num?)?.toInt() ??
-        DateTime.now().millisecondsSinceEpoch;
+    o['createdAt'] = CollectionMeta._asInt(o['createdAt']) != 0
+        ? CollectionMeta._asInt(o['createdAt'])
+        : DateTime.now().millisecondsSinceEpoch;
     if (syncTag != null) o['_sync'] = syncTag;
-    var count = meta.count;
-    if (o['labels'] is List) count = (o['labels'] as List).length;
-    await robustWriteAsString(
-        File('${dir.path}/collection_$cid.json'), jsonEncode(o));
+    final count = (o['labels'] as List).length;
+    await robustWriteAsString(_collectionFile(dir, cid), jsonEncode(o));
 
     // 索引条目：保留既有业务附加字段（color/width/desc/createdAt），不注入同步字段。
     final items = await _loadIndexItems();
     Map<String, dynamic>? existing;
     for (final it in items) {
-      if (cid == (it['id'] as String?)) {
+      if (cid == CollectionMeta._asString(it['id'])) {
         existing = it;
         break;
       }
@@ -649,8 +842,9 @@ await _writeWithBackup(
       'folder': meta.folder,
       'folderId': meta.folder,
       'editMode': meta.editMode,
-      'createdAt': (existing?['createdAt'] as num?)?.toInt() ??
-          DateTime.now().millisecondsSinceEpoch,
+      'createdAt': CollectionMeta._asInt(existing?['createdAt']) != 0
+          ? CollectionMeta._asInt(existing?['createdAt'])
+          : DateTime.now().millisecondsSinceEpoch,
     };
     if (existing != null) {
       if (existing['color'] != null) entry['color'] = existing['color'];
@@ -659,7 +853,7 @@ await _writeWithBackup(
       if (d is String && d.isNotEmpty) entry['desc'] = d;
     }
     final updated =
-        items.where((m) => cid != (m['id'] as String?)).toList()..add(entry);
+        items.where((m) => cid != CollectionMeta._asString(m['id'])).toList()..add(entry);
     await _saveIndexItems(updated);
   }
 
@@ -667,7 +861,7 @@ await _writeWithBackup(
     try {
       final items = await _loadIndexItems();
       for (final o in items) {
-        if (cid == (o['id'] as String?)) o['folder'] = folderId;
+        if (cid == CollectionMeta._asString(o['id'])) o['folder'] = folderId;
       }
       await _saveIndexItems(items);
     } catch (_) {}
@@ -678,11 +872,11 @@ await _writeWithBackup(
     try {
       final items = await _loadIndexItems();
       for (final o in items) {
-        if (cid == (o['id'] as String?)) o['name'] = newName;
+        if (cid == CollectionMeta._asString(o['id'])) o['name'] = newName;
       }
       await _saveIndexItems(items);
       final dir = await labelsDir();
-      final f = File('${dir.path}/collection_$cid.json');
+      final f = _collectionFile(dir, cid);
       if (f.existsSync()) {
         final o =
             Map<String, dynamic>.from(jsonDecode(await f.readAsString()) as Map);
@@ -697,7 +891,7 @@ await _writeWithBackup(
     try {
       final items = await _loadIndexItems();
       for (final o in items) {
-        if (cid == (o['id'] as String?)) {
+        if (cid == CollectionMeta._asString(o['id'])) {
           o['color'] = color;
           o['width'] = widthDp;
         }
@@ -711,7 +905,7 @@ await _writeWithBackup(
     try {
       final items = await _loadIndexItems();
       for (final o in items) {
-        if (cid == (o['id'] as String?)) o['count'] = count;
+        if (cid == CollectionMeta._asString(o['id'])) o['count'] = count;
       }
       await _saveIndexItems(items);
     } catch (_) {}
@@ -721,7 +915,7 @@ await _writeWithBackup(
     try {
       final items = await _loadIndexItems();
       for (final o in items) {
-        if (cid == (o['id'] as String?)) o['desc'] = desc;
+        if (cid == CollectionMeta._asString(o['id'])) o['desc'] = desc;
       }
       await _saveIndexItems(items);
     } catch (_) {}
@@ -764,11 +958,11 @@ await _writeWithBackup(
       o['distances'] = segs;
     }
     final dir = await labelsDir();
-    await robustWriteAsString(File('${dir.path}/collection_$cid.json'), jsonEncode(o));
+    await robustWriteAsString(_collectionFile(dir, cid), jsonEncode(o));
 
     final items = await _loadIndexItems();
     final updated =
-        items.where((old) => cid != (old['id'] as String?)).toList();
+        items.where((old) => cid != CollectionMeta._asString(old['id'])).toList();
     updated.add(CollectionMeta(
       id: cid,
       name: name,

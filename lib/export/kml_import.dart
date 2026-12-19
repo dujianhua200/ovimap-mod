@@ -90,6 +90,9 @@ class KmlImporter {
       final lon = double.tryParse(parts[0].trim());
       final lat = double.tryParse(parts[1].trim());
       if (lon == null || lat == null) continue;
+      // double.tryParse 能解析 "NaN"/"Infinity"，且 NaN 范围比较恒假，
+      // 必须先拦有限性，否则 NaN 坐标进工程。
+      if (!lat.isFinite || !lon.isFinite) continue;
       if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
       final key =
           '${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}';

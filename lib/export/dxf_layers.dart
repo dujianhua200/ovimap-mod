@@ -147,6 +147,13 @@ class DxfLayers {
         trueColor: cJianZhuFill,
         lineWeight: -3),
     DxfLayerSpec(name: 'DiMing', aci: 3, trueColor: cDiMing, lineWeight: 18),
+    // 周边要素：电力线 / 水系沟渠。实体一直在写这两个层名（dxf.dart
+    // _appendBasemap），图层表里却没有定义 —— CAD 里落到默认色/线宽，
+    // 严格读取器还会报未定义图层。真彩用已备好的 cDianLi/cShuiXi。
+    DxfLayerSpec(
+        name: 'DianLi', aci: 5, trueColor: cDianLi, lineWeight: 18),
+    DxfLayerSpec(
+        name: 'ShuiXi', aci: 30, trueColor: cShuiXi, lineWeight: 18),
   ];
 
   /// 底图参照层集合（供图层细分开关与渲染分流）。
@@ -157,6 +164,8 @@ class DxfLayers {
     'JianZhu',
     'JianZhuFill',
     'DiMing',
+    'DianLi',
+    'ShuiXi',
   };
 
   /// 业务/图框层图层名（既有层，行为不变）。

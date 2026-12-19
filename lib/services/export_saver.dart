@@ -160,6 +160,40 @@ class ExportSaver {
     }
   }
 
+  /// 多文件一次交付（CadCraft GeoJSON+DXF）：移动端一次分享面板传全部，
+  /// 桌面逐个另存为。任一取消/失败返回 false。
+  static Future<bool> saveOrShareFiles(
+      BuildContext context, List<File> files) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final existing = files.where((f) => f.existsSync()).toList();
+    if (existing.isEmpty) {
+      _notify(messenger, '文件不存在，无法导出');
+      return false;
+    }
+    if (PlatformCaps.supportsFileSaveDialog) {
+      var ok = true;
+      for (final f in existing) {
+        ok = await _saveAs(
+                messenger, f, resolveSuggestedName(f, null)) &&
+            ok;
+      }
+      return ok;
+    }
+    try {
+      final result = await Share.shareXFiles(
+        existing
+            .map((f) => XFile(f.path,
+                mimeType: mimeOf(resolveSuggestedName(f, null))))
+            .toList(),
+        sharePositionOrigin: _shareOrigin(context),
+      );
+      return result.status != ShareResultStatus.dismissed;
+    } catch (e) {
+      _notify(messenger, '分享失败：$e');
+      return false;
+    }
+  }
+
   /// 移动端「分享」。
   static Future<bool> _share(ScaffoldMessengerState? messenger, File file,
       String name, Rect origin) async {

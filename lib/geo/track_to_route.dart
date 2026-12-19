@@ -52,10 +52,20 @@ class TrackToRoute {
       var maxI = -1;
       for (var i = a + 1; i < b; i++) {
         final p = coords[i];
-        final d = len < 1e-9
-            ? math.sqrt(
-                (p[0] - pa[0]) * (p[0] - pa[0]) + (p[1] - pa[1]) * (p[1] - pa[1]))
-            : ((p[1] - pa[1]) * dx - (p[0] - pa[0]) * dy).abs() / len;
+        // 点到**线段**的距离（投影参数钳制到 [0,1]），不是到无限直线的垂距：
+        // 投影落在段外时垂距会低估偏离（如折返点贴着延长线），把该保留的
+        // 拐点抽掉。
+        final double d;
+        if (len < 1e-9) {
+          d = math.sqrt(
+              (p[0] - pa[0]) * (p[0] - pa[0]) + (p[1] - pa[1]) * (p[1] - pa[1]));
+        } else {
+          final t = (((p[0] - pa[0]) * dx + (p[1] - pa[1]) * dy) /
+                  (len * len))
+              .clamp(0.0, 1.0);
+          final qx = pa[0] + dx * t, qy = pa[1] + dy * t;
+          d = math.sqrt((p[0] - qx) * (p[0] - qx) + (p[1] - qy) * (p[1] - qy));
+        }
         if (d > maxD) {
           maxD = d;
           maxI = i;
@@ -106,27 +116,44 @@ class TrackToRoute {
   }
 
   /// 沿折线按给定档距序列重采样：返回 `[[lat, lon], ...]` 含首末点，
-  /// 档距序列和应 ≈ 折线总长（[PoleSpacing.plan] 保证）。
+  /// 档距序列和应 ≈ 折线总长（[PoleSpacing.plan] 保证和 ≥ 总长）。
+  ///
+  /// 尾段防线：若档距和比折线总长短超过 0.5m（规划与实际长度对不上），
+  /// 旧实现直接把终点追加为一杆，尾段 = 全部差额，可能远超 max。
+  /// 现在把差额按「不超过最大档距」拆成若干等分段再落杆，
+  /// 任何实际段距都不超过档距序列的最大值。
   static List<List<double>> resampleBySpacings(
       List<MapLabel> pts, List<double> spacings) {
     if (pts.isEmpty) return const [];
     final out = <List<double>>[
       [pts.first.lat, pts.first.lon]
     ];
-    if (pts.length == 1 || spacings.isEmpty) return out;
+    final valid = [
+      for (final s in spacings)
+        if (s.isFinite && s > 0) s
+    ];
+    if (pts.length == 1 || valid.isEmpty) return out;
+    final cap = valid.reduce(math.max);
+    final planned = valid.fold(0.0, (a, b) => a + b);
+    final deficit = polylineLength(pts) - planned;
+    final effective = [...valid];
+    if (deficit > 0.5) {
+      final extra = (deficit / cap).ceil();
+      effective.addAll(List.filled(extra, deficit / extra));
+    }
     var segIdx = 0; // 当前档距下标
-    var need = spacings[0]; // 距下一杆还差多少米
-    for (var i = 1; i < pts.length && segIdx < spacings.length; i++) {
+    var need = effective[0]; // 距下一杆还差多少米
+    for (var i = 1; i < pts.length && segIdx < effective.length; i++) {
       final a = pts[i - 1], b = pts[i];
       var segLen = GeoUtil.haversine(a.lat, a.lon, b.lat, b.lon);
       if (segLen < 1e-9) continue;
       final brg = RouteLayout.bearingDeg(a.lat, a.lon, b.lat, b.lon);
       var walked = 0.0; // 本小段内已走
-      while (need <= segLen - walked && segIdx < spacings.length) {
+      while (need <= segLen - walked && segIdx < effective.length) {
         walked += need;
         out.add(RouteLayout.destination(a.lat, a.lon, brg, walked));
         segIdx++;
-        if (segIdx < spacings.length) need = spacings[segIdx];
+        if (segIdx < effective.length) need = effective[segIdx];
       }
       need -= segLen - walked;
     }

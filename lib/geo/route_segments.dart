@@ -29,7 +29,7 @@ class RouteSegment {
   /// 段距（米）：to.distanceM 优先（用户手填确认值），否则 haversine(from,to)。
   final double lengthM;
 
-  /// 是否使用了人工确认距离（to.distanceM != null）。
+  /// 是否使用了人工确认距离（to.distanceM 为有限正数）。
   final bool manualLength;
 
   /// 敷设方式：to.segKind（0默认/1架空/2埋地/3管道）。
@@ -101,15 +101,20 @@ class RouteSegment {
         final from = chain[si - 1];
         final to = chain[si];
         // 段距口径：to.distanceM 优先（用户现场确认值），否则两点大圆距离。
-        final lengthM =
-            to.distanceM ?? GeoUtil.haversine(from.lat, from.lon, to.lat, to.lon);
+        // 与 GeoUtil.segLenLabelFirst 统一：distanceM ≤0 / NaN / Infinity
+        // 视为未填，回退几何距离（否则 0/负数/NaN 会进里程与段标）。
+        final dm = to.distanceM;
+        final manual = dm != null && dm.isFinite && dm > 0;
+        final lengthM = manual
+            ? dm
+            : GeoUtil.haversine(from.lat, from.lon, to.lat, to.lon);
         out.add(RouteSegment(
           chainIndex: ci,
           segIndex: si,
           from: from,
           to: to,
           lengthM: lengthM,
-          manualLength: to.distanceM != null,
+          manualLength: manual,
           kind: to.segKind,
           slackM: to.slackM,
           cable: to.segCable,

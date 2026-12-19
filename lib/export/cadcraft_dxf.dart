@@ -74,6 +74,9 @@ class CadcraftDxfExporter {
     final chains = buildLabelChains(labels);
     final chainedIds = <String>{};
     for (final chain in chains) {
+      // 单点链不成线：LWPOLYLINE 至少 2 个顶点，1 顶点是非法实体。
+      // 单点按普通标记（POINT + TEXT）写出，与 GeoJSON 口径一致。
+      if (chain.length < 2) continue;
       for (final p in chain) {
         chainedIds.add(p.id);
       }
@@ -82,6 +85,7 @@ class CadcraftDxfExporter {
     // 校验 lineGroupId 可作 DXF 字典键（§4.3 / R2）：含非法字符 → 报错失败，
     // 不得静默改名（改名会破坏键 ↔ 轨迹的连接，导入时无法还原顶点 ID）。
     for (final chain in chains) {
+      if (chain.length < 2) continue; // 单点链不写轨迹，无字典键
       final gid = chain.first.lineGroupId;
       if (_invalidDictKeyChars.hasMatch(gid)) {
         throw StateError(
@@ -134,6 +138,7 @@ class CadcraftDxfExporter {
     // ---- 轨迹：LWPOLYLINE（顶点 = §3 正算 XY，按链顺序）----
     final trackVertexIds = <String, List<String>>{};
     for (final chain in chains) {
+      if (chain.length < 2) continue; // 单点链已按标记写出
       final gid = chain.first.lineGroupId;
       var pts = [for (final p in chain) toXY(p.lat, p.lon)];
       var ids = [for (final p in chain) p.id];

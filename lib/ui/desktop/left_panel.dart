@@ -700,6 +700,8 @@ class _LeftPanelState extends State<LeftPanel> {
           await _moveMarkDialog(cid, l);
           break;
         case 'delete':
+          // 收藏标记删除不可撤销，先确认。
+          if (!await confirmRemoveOverlayLabel(context, l)) break;
           await st.removeOverlayLabel(cid, l);
           if (mounted) toast(context, '已删除标记「$nm」');
           break;
@@ -1145,7 +1147,12 @@ class _LeftPanelState extends State<LeftPanel> {
         return;
       }
     }
-    // 普通点击：清空多选，打开工程。
+    // 普通点击：打开工程。未保存草稿会被覆盖，先确认（保存/放弃/取消）；
+    // 取消则什么都不动（多选也保留）。
+    if (!await confirmDiscardUnsavedDraft(context, st,
+        action: '打开「${m.name}」', targetCid: m.id)) {
+      return;
+    }
     if (_selected.isNotEmpty) setState(() => _selected.clear());
     _anchor = m.id;
     await st.openCollection(m);

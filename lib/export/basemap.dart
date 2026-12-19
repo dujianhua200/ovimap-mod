@@ -1416,9 +1416,17 @@ class BasemapFetcher {
   static double _cacheMinLon = 0, _cacheMaxLon = 0;
 
   static List<List<double>> _routeSegmentsCached(List<MapLabel> labels) {
-    // 指纹：点数 + 首尾 id + 每组数量（足够区分不同线路，成本极低）
-    final key = '${labels.length}|${labels.isEmpty ? '' : labels.first.id}|'
-        '${labels.isEmpty ? '' : labels.last.id}';
+    // 指纹：全部点的坐标 + 线组 + 序号哈希。旧指纹只有点数+首尾 id，
+    // 挪动中间点（id/点数不变）会命中旧线段表与旧外包框，裁剪结果
+    // 停留在挪点前的位置。数值哈希 O(n)，与逐段距离计算同量级。
+    var h = 0x811c9dc5 ^ labels.length;
+    for (final l in labels) {
+      h = (h ^ l.lat.hashCode) * 0x01000193;
+      h = (h ^ l.lon.hashCode) * 0x01000193;
+      h = (h ^ l.lineGroupId.hashCode) * 0x01000193;
+      h = (h ^ l.seq) * 0x01000193;
+    }
+    final key = '$h';
     if (_segCache != null && key == _segCacheKey) return _segCache!;
 
     final segs = _routeSegments(labels);

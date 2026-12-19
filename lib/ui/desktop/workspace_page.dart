@@ -157,6 +157,16 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
   Future<void> _handleExternalFiles(List<String> paths) async {
     final st = _st;
+    // 拖入 .ovimap 会导入并打开、覆盖未保存草稿：先确认。
+    // 纯 .geojson 底图导入不动草稿，不打扰。
+    final hasProject =
+        paths.any((p) => p.toLowerCase().endsWith('.ovimap'));
+    if (hasProject &&
+        !await confirmDiscardUnsavedDraft(context, st,
+            action: '导入并打开工程文件')) {
+      return;
+    }
+    if (!mounted) return;
     final msg = await st.openExternalFiles(paths);
     if (!mounted) return;
     toast(context, msg);
@@ -181,6 +191,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
       if (mounted) toast(context, '无法获取所选文件的内容');
       return;
     }
+    // 打开工程文件会覆盖未保存草稿：先确认（保存/放弃/取消）。
+    if (!mounted) return;
+    if (!await confirmDiscardUnsavedDraft(context, _st,
+        action: '打开工程文件')) {
+      return;
+    }
+    if (!mounted) return;
     final msg = await _st.openExternalFiles(<String>[p]);
     if (mounted) toast(context, msg);
   }
@@ -207,8 +224,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
   AppState get _st => context.read<AppState>();
 
-  void _newProject() {
+  Future<void> _newProject() async {
     final st = _st;
+    // 新建会清空当前草稿：未保存草稿先确认（保存/放弃/取消）。
+    if (!await confirmDiscardUnsavedDraft(context, st, action: '新建工程')) {
+      return;
+    }
+    if (!mounted) return;
     // startNewDraft 内部先脱离收藏再清草稿——顺序反了会把空列表写回收藏文件。
     st.startNewDraft();
     st.setMode(AppMode.edit);
@@ -481,17 +503,18 @@ class _WorkspacePageState extends State<WorkspacePage> {
     void eat(List<MapLabel> ls) {
       for (final e in ls) {
         refs.addAll(e.photoPaths);
+        refs.addAll(e.attachments.map((a) => a.file));
       }
     }
 
     eat(st.labels);
     for (final m in st.collections) {
-      eat(await st.store.loadCollection(m.id));
+      eat(await st.store.tryLoadCollection(m.id) ?? const []);
     }
     final p = await PhotoService.purgeOrphans([refs]);
     if (!mounted) return;
     toast(context,
-        '存储清理完成：图源缓存${n > 0 ? '已清' : '无'} · 未引用照片${p > 0 ? '已清 $p 个' : '无'}');
+        p == -1 ? '有工程文件损坏，已中止照片清理（数据未动）' : '存储清理完成：图源缓存${n > 0 ? '已清' : '无'} · 未引用照片${p > 0 ? '已清 $p 个' : '无'}');
   }
 
   void _showSyncInfo() {
@@ -540,6 +563,8 @@ class _WorkspacePageState extends State<WorkspacePage> {
         nearLon: near[1],
         convertGcj: st.tdtConvertGcj,
       );
+    } on SearchSupersededException {
+      return;
     } catch (e) {
       if (!mounted) return;
       toast(
@@ -652,7 +677,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
     final st = _st;
     final labels = st.overlayLabels[cid] ?? const <MapLabel>[];
 
-    // 打开工程（先切过去再定位，避免"定位了但侧栏还是别的工程"）
+    // 打开工程（先切过去再定位，避免"定位了但侧栏还是别的工程"）。
+    // 未保存草稿会被覆盖：先确认，取消则不打开也不定位。
+    if (!await confirmDiscardUnsavedDraft(context, st,
+        action: '打开该工程', targetCid: cid)) {
+      return;
+    }
+    if (!mounted) return;
     try {
       final meta = st.collections.firstWhere((c) => c.id == cid);
       await st.openCollection(meta);

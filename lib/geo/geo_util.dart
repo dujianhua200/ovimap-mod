@@ -182,12 +182,28 @@ class GeoUtil {
   static double segLenLabelFirst(MapLabel a, MapLabel b) {
     final t = b.distLabel.trim();
     if (t.isNotEmpty) {
-      final m = RegExp(r'[\d.]+').firstMatch(t);
-      final v = m == null ? null : double.tryParse(m.group(0) ?? '');
-      if (v != null && v > 0) return v;
+      // 数字后带 km/公里/千米 时按千米换算（手写「埋1.05km」= 1050 米，
+      // 不能把 1.05 当米数进结算）；无单位一律按米（段标口径）。
+      final m = RegExp(r'(\d+(?:\.\d+)?)\s*(km|公里|千米)?',
+              caseSensitive: false)
+          .firstMatch(t);
+      final v = m == null ? null : double.tryParse(m.group(1) ?? '');
+      if (v != null && v.isFinite && v > 0) {
+        return m!.group(2) != null ? v * 1000 : v;
+      }
     }
     final dm = b.distanceM;
-    if (dm != null && dm > 0) return dm;
+    if (dm != null && dm.isFinite && dm > 0) return dm;
+    return haversine(a.lat, a.lon, b.lat, b.lon);
+  }
+
+  /// 段长（**几何口径**）：[MapLabel.distanceM] 为有限正数时用它，
+  /// 否则（null / ≤0 / NaN / Infinity）回退 [haversine]。
+  /// 与 [segLenLabelFirst] 的区别是不看标注文字；两者对 distanceM
+  /// 的有效性口径必须一致，段距出口一律走这两处，不要再写 `??`。
+  static double segLenManualFirst(MapLabel a, MapLabel b) {
+    final dm = b.distanceM;
+    if (dm != null && dm.isFinite && dm > 0) return dm;
     return haversine(a.lat, a.lon, b.lat, b.lon);
   }
 
@@ -269,7 +285,9 @@ class GeoUtil {
     if (parts.length != 2) return null;
     final a = double.tryParse(parts[0].replaceAll('°', ''));
     final b = double.tryParse(parts[1].replaceAll('°', ''));
-    if (a == null || b == null) return null;
+    // double.tryParse 能解析 "NaN"/"Infinity"，且 NaN 的范围比较恒假，
+    // 不拦会把 NaN 坐标放进工程。
+    if (a == null || b == null || !a.isFinite || !b.isFinite) return null;
     var lat = a, lon = b;
     if (lat.abs() > 90 && lon.abs() <= 90) {
       final t = lat;

@@ -359,6 +359,12 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
         onTap: () async {
+          // 未保存草稿会被打开的工程覆盖：先确认（保存/放弃/取消）。
+          if (!await confirmDiscardUnsavedDraft(context, st,
+              action: '打开「${m.name}」', targetCid: m.id)) {
+            return;
+          }
+          if (!context.mounted) return;
           Navigator.pop(context); // 关抽屉
           await st.openCollection(m);
           if (context.mounted) toast(context, '已打开「${m.name}」，可继续编辑');
@@ -437,6 +443,9 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
                       value: 'history',
                       child: _mi(Icons.history, '历史版本')),
                   PopupMenuItem(value: 'export', child: _mi(Icons.share, '导出成果')),
+                  PopupMenuItem(
+                      value: 'export_ovimap',
+                      child: _mi(Icons.description_outlined, '导出工程文件 .ovimap')),
                   PopupMenuItem(value: 'topo_png', child: _mi(Icons.image, '配线图 PNG')),
                   PopupMenuItem(
                       value: 'archive',
@@ -489,6 +498,17 @@ class _FavoritesDrawerState extends State<FavoritesDrawer> {
         if (context.mounted)
           showExportDialog(context, ls, m.name,
               segPrefix: st.segPrefix, st: st, bridgeCid: m.id);
+        break;
+      case 'export_ovimap':
+        // 与桌面「导出工程文件 (.ovimap)」同口径：buildProjectFile 生成
+        // collection_<cid>.json 原文文件，经 ExportSaver 统一出口交付。
+        final pf = await st.buildProjectFile(m.id);
+        if (!context.mounted) return;
+        if (pf == null) {
+          toast(context, '导出工程文件失败：找不到该工程的原始文件');
+        } else {
+          await shareFile(context, pf);
+        }
         break;
       case 'import_boxes':
         if (!context.mounted) return;

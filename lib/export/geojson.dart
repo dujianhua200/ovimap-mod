@@ -66,11 +66,15 @@ class GeojsonExporter {
     final chains = buildLabelChains(labels);
     final chainedIds = <String>{};
     for (final chain in chains) {
+      // 单点链不成线：LineString 至少 2 个坐标（RFC 7946），
+      // 1 坐标的 LineString 是非法几何。单点按普通点要素写出。
+      if (chain.length < 2) continue;
       for (final p in chain) {
         chainedIds.add(p.id);
       }
     }
     for (final chain in chains) {
+      if (chain.length < 2) continue;
       features.add(_trackFeature(
         chain,
         projectName: name,
@@ -262,7 +266,11 @@ class GeojsonExporter {
   /// 原生可选业务字段（§2.3.2）：仅当值非默认时写出。
   static void _writeBusinessProps(Map<String, dynamic> props, MapLabel l) {
     props['seq'] = l.seq;
-    if (l.distanceM != null) props['distanceM'] = l.distanceM;
+    // distanceM 只写有限正数：NaN 会让 jsonEncode 直接抛错，
+    // ≤0 与段距口径（视为未填）一致不写。
+    if (l.distanceM != null && l.distanceM!.isFinite && l.distanceM! > 0) {
+      props['distanceM'] = l.distanceM;
+    }
     if (l.distLabel.isNotEmpty) props['distLabel'] = l.distLabel;
     if (l.segKind != 0) props['segKind'] = l.segKind;
     if (l.segCable.isNotEmpty) props['segCable'] = l.segCable;

@@ -77,10 +77,10 @@ class CsvExporter {
       final concl = used <= ratio ? '正常' : '超限！需换更大分光比或增加一级分光';
       if (used > ratio) warnCount++;
       sb.write('${_csvEscape(n.title)},'
-          '${n.src.splitterRatio},'
+          '${_csvEscape(n.src.splitterRatio)},'
           '$used,${ratio - used > 0 ? ratio - used : 0},'
           '${n.cableCores > 0 ? n.cableCores : ''},'
-          '$concl\r\n');
+          '${_csvEscape(concl)}\r\n');
     }
     // v3.57：点级端口汇总（有值用点级值，无则不列；与上表分光比推算分开注明口径）
     final portBoxes = [for (final n in all) if (n.src.portTotal > 0) n];
@@ -107,10 +107,20 @@ class CsvExporter {
   }
 
   static String _csvEscape(String value) {
-    if (value.contains(',') || value.contains('"') || value.contains('\n')) {
-      return '"${value.replaceAll('"', '""')}"';
+    var v = value;
+    // 公式注入防护：以 = + - @ 开头（前导空白/制表符后亦然）的单元格
+    // 会被 Excel/WPS 当公式执行，加前导单引号强制按文本显示。
+    final head = v.trimLeft();
+    if (head.isNotEmpty && '=+-@'.contains(head[0])) {
+      v = "'$v";
     }
-    return value;
+    if (v.contains(',') ||
+        v.contains('"') ||
+        v.contains('\n') ||
+        v.contains('\r')) {
+      return '"${v.replaceAll('"', '""')}"';
+    }
+    return v;
   }
 
   // ================= 材料统计一键出表 =================

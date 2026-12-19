@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -16,6 +17,14 @@ class SearchHit {
   /// 与参考点的距离（米，WGS84 haversine）。
   final double distM;
   const SearchHit(this.result, this.distM);
+}
+
+/// 本次搜索已被更新的搜索取代（请求序号守卫）：旧请求的结果/异常
+/// 都不应再呈现给用户，调用方应静默忽略本异常（不要弹「搜索失败」）。
+class SearchSupersededException implements Exception {
+  const SearchSupersededException();
+  @override
+  String toString() => 'SearchSupersededException: 已被更新的搜索取代';
 }
 
 /// 地名搜索（多源、国内优先）：
@@ -39,53 +48,82 @@ class SearchService {
   /// [convertGcj] 控制天地图检索结果是否做 GCJ-02→WGS-84 纠偏
   /// （天地图检索 POI 实测为 GCJ-02；由设置项「天地图地名坐标系」决定，
   /// 默认开启）。
+  /// 请求序号：每次 [search] 递增。旧请求在任一源返回后发现自己
+  /// 已不是最新请求，立即抛 [SearchSupersededException]，其结果
+  /// 绝不覆盖新搜索（UI 连续搜索时慢的旧请求后到是常态）。
+  static int _requestSeq = 0;
+
+  /// 默认搜索总时限：四源串行降级各自有超时（高德 8s/天地图 6s×2/
+  /// Nominatim 10s/Photon 10s），最坏叠加约 40s；总时限封顶后
+  /// 到点即中止并抛超时，不再继续降级到下一源。
+  static const Duration defaultOverallTimeout = Duration(seconds: 20);
+
   static Future<List<SearchResult>> search(String q,
       {String tdtKey = '',
       String amapKey = '',
       double? nearLat,
       double? nearLon,
-      bool convertGcj = true}) async {
+      bool convertGcj = true,
+      Duration overallTimeout = defaultOverallTimeout}) async {
+    final seq = ++_requestSeq;
+    final deadline = DateTime.now().add(overallTimeout);
+    void checkCurrent() {
+      if (seq != _requestSeq) throw const SearchSupersededException();
+    }
+
+    /// 在总时限内跑一个源：剩余时间不足直接超时中止整场搜索；
+    /// 源自身先超时/失败则原样抛出，由外层决定是否降级。
+    Future<List<SearchResult>> runSource(
+        Future<List<SearchResult>> Function() fn) async {
+      checkCurrent();
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('地名搜索超时（总时限 $overallTimeout）');
+      }
+      try {
+        final r = await fn().timeout(remaining);
+        checkCurrent();
+        return r;
+      } on TimeoutException {
+        checkCurrent();
+        if (!DateTime.now().isBefore(deadline)) {
+          throw TimeoutException('地名搜索超时（总时限 $overallTimeout）');
+        }
+        rethrow; // 源自身超时且总时限未到 → 允许降级下一源
+      }
+    }
+
     Object? lastErr;
     List<SearchResult> results = const [];
     // 优先级：高德 > 天地图 > Nominatim > Photon（任一源取到非空即停，失败降级）。
+    Future<void> trySource(
+        Future<List<SearchResult>> Function() fn) async {
+      if (results.isNotEmpty) return;
+      try {
+        final r = await runSource(fn);
+        if (r.isNotEmpty) results = r;
+      } on SearchSupersededException {
+        rethrow;
+      } on TimeoutException catch (e) {
+        // 总时限到点：中止整场搜索，不再降级；源自身超时则记错降级。
+        if (!DateTime.now().isBefore(deadline)) rethrow;
+        lastErr = e;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
     if (amapKey.isNotEmpty) {
-      try {
-        final r = await AmapClient.search(q, amapKey,
-            convertGcj: convertGcj,
-            nearLat: nearLat,
-            nearLon: nearLon);
-        if (r.isNotEmpty) results = r;
-      } catch (e) {
-        lastErr = e;
-      }
+      await trySource(() => AmapClient.search(q, amapKey,
+          convertGcj: convertGcj, nearLat: nearLat, nearLon: nearLon));
     }
-    if (results.isEmpty && tdtKey.isNotEmpty) {
-      try {
-        final r = await TiandituClient.search(q, tdtKey,
-            convertGcj: convertGcj,
-            nearLat: nearLat,
-            nearLon: nearLon);
-        if (r.isNotEmpty) results = r;
-      } catch (e) {
-        lastErr = e;
-      }
+    if (tdtKey.isNotEmpty) {
+      await trySource(() => TiandituClient.search(q, tdtKey,
+          convertGcj: convertGcj, nearLat: nearLat, nearLon: nearLon));
     }
-    if (results.isEmpty) {
-      try {
-        final r = await _nominatim(q);
-        if (r.isNotEmpty) results = r;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    if (results.isEmpty) {
-      try {
-        final r = await _photon(q);
-        if (r.isNotEmpty) results = r;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
+    await trySource(() => _nominatim(q));
+    await trySource(() => _photon(q));
+    checkCurrent();
     if (results.isEmpty) {
       throw Exception('地名搜索失败：$lastErr');
     }

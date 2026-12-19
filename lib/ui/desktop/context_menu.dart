@@ -143,8 +143,11 @@ Future<void> showMapContextMenu(
       break;
     case 'del_point':
       if (hit.sourceCid.isEmpty) {
-        st.removeLabel(hit.label!);
+        st.removeLabel(hit.label!); // 草稿删除自带快照，可撤销
       } else {
+        // 收藏点删除不可撤销，先确认。
+        if (!await confirmRemoveOverlayLabel(context, hit.label!)) break;
+        if (!context.mounted) break;
         await st.removeOverlayLabel(hit.sourceCid, hit.label!);
       }
       break;
@@ -384,9 +387,16 @@ Future<void> _pickIconColor(
       ],
     ),
   );
-  if (picked == null) return;
+  if (picked == null || picked == l.iconColor) return;
+  // 草稿点改色前压快照（可撤销）；收藏点写回收藏文件——旧代码一律
+  // updateLabel，收藏点改色只写了草稿、重启即还原，且不可撤销。
+  if (sourceCid.isEmpty) st.pushUndoSnapshot();
   l.iconColor = picked;
-  st.updateLabel(l);
+  if (sourceCid.isEmpty) {
+    st.updateLabel(l);
+  } else {
+    await st.updateOverlayLabel(sourceCid, l);
+  }
   if (context.mounted) {
     toast(context, picked == 0 ? '已恢复跟随类型颜色' : '此点图标颜色已设置');
   }
@@ -424,6 +434,7 @@ Future<void> _editSegKind(BuildContext context, AppState st, _Seg seg) async {
       darkTextBtn('取消', () => Navigator.pop(context), color: kTextSub),
       darkTextBtn('应用', () async {
         Navigator.pop(context);
+        if (kind == seg.b.segKind) return; // 没改不压空撤销步、不清重做
         if (seg.isDraft) st.pushUndoSnapshot();
         seg.b.segKind = kind;
         await _saveSeg(st, seg);
@@ -452,12 +463,17 @@ Future<void> _editSegText(BuildContext context, AppState st, _Seg seg,
       darkTextBtn('取消', () => Navigator.pop(context), color: kTextSub),
       darkTextBtn('保存', () async {
         Navigator.pop(context);
+        final newCable = ctl.text.trim();
+        final v = double.tryParse(ctl.text.trim());
+        final newSlack = (v != null && v > 0) ? v : 0.0;
+        if (cable ? newCable == seg.b.segCable : newSlack == seg.b.slackM) {
+          return; // 没改不压空撤销步、不清重做
+        }
         if (seg.isDraft) st.pushUndoSnapshot();
         if (cable) {
-          seg.b.segCable = ctl.text.trim();
+          seg.b.segCable = newCable;
         } else {
-          final v = double.tryParse(ctl.text.trim());
-          seg.b.slackM = (v != null && v > 0) ? v : 0;
+          seg.b.slackM = newSlack;
         }
         await _saveSeg(st, seg);
         if (context.mounted) toast(context, '已保存');

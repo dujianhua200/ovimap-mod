@@ -67,6 +67,11 @@ class _RightPanelState extends State<RightPanel> {
   /// 是否有未写回的改动（驱动标题栏徽标与保存按钮强度）。
   bool _dirty = false;
 
+  /// 本轮编辑是否已压过撤销快照（草稿点首次改动时压一次，保存/切换后复位）。
+  /// 旧代码右栏编辑从不压快照：改错名称/符号/段距后 Ctrl+Z 撤的是上一个
+  /// 打点，改动本身不可撤销。收藏点不压——撤销栈只管草稿，压了会污染。
+  bool _undoPushed = false;
+
   /// 正在用 state 回填控件。回填会触发 controller listener，必须屏蔽掉，
   /// 否则一选中点就显示"未保存"。
   bool _loading = false;
@@ -105,21 +110,25 @@ class _RightPanelState extends State<RightPanel> {
       //
       //   注意必须走 `st.updateLabel` / `st.updateOverlayLabel` 而不是只改内存对象：
       //   后者只是让界面看着对，草稿没落盘，重启即还原——那是更隐蔽的丢数据。
-      final prev = old.label;
-      if (_dirty && prev != null) {
-        _commit(prev, silent: true);
-        if (old.sourceCid.isEmpty) {
-          st.updateLabel(prev);
-        } else {
-          unawaited(st.updateOverlayLabel(old.sourceCid, prev));
-        }
-      }
+      _flushPending(old.label, old.sourceCid);
       _syncFromWidget();
     }
   }
 
   @override
   void dispose() {
+    // 面板被收起/壳销毁时未保存改动不能丢：先提交落盘再释放控件。
+    // （切换选中点走 didUpdateWidget 已有自动落盘，这里补 dispose 一路。）
+    final l = widget.label;
+    if (_dirty && l != null) {
+      _commit(l, silent: true);
+      if (widget.sourceCid.isEmpty) {
+        st.updateLabel(l);
+      } else {
+        unawaited(st.updateOverlayLabel(widget.sourceCid, l));
+      }
+      _dirty = false;
+    }
     for (final c in _allCtl) {
       c.removeListener(_onEdited);
       c.dispose();
@@ -127,9 +136,33 @@ class _RightPanelState extends State<RightPanel> {
     super.dispose();
   }
 
+  /// 改动发生前调用：草稿点首次改动压一次撤销快照（文本改动此时还没
+  /// 写回 label，快照即改前状态；符号下拉等就地改 label 的入口必须在
+  /// 改之前调用）。
+  void _noteEditBeforeMutation() {
+    if (_undoPushed || widget.sourceCid.isNotEmpty) return;
+    if (widget.label == null) return;
+    st.pushUndoSnapshot();
+    _undoPushed = true;
+  }
+
   void _onEdited() {
     if (_loading || _dirty) return;
+    _noteEditBeforeMutation();
     setState(() => _dirty = true);
+  }
+
+  /// 把未保存改动写回 [l] 并落盘（切换点/移位前用）；无改动则不动。
+  void _flushPending(MapLabel? l, String sourceCid) {
+    if (!_dirty || l == null) return;
+    _commit(l, silent: true);
+    if (sourceCid.isEmpty) {
+      st.updateLabel(l);
+    } else {
+      unawaited(st.updateOverlayLabel(sourceCid, l));
+    }
+    _dirty = false;
+    _undoPushed = false;
   }
 
   void _syncFromWidget() {
@@ -149,6 +182,7 @@ class _RightPanelState extends State<RightPanel> {
     _segKind = l?.segKind ?? 0;
     _loading = false;
     _dirty = false;
+    _undoPushed = false;
   }
 
   @override
@@ -258,6 +292,7 @@ class _RightPanelState extends State<RightPanel> {
           ],
           onChanged: (v) {
             if (v == null || v == l.typeId) return;
+            _noteEditBeforeMutation(); // 就地改 label 前先压快照
             setState(() {
               l.typeId = v;
               _dirty = true;
@@ -356,10 +391,14 @@ class _RightPanelState extends State<RightPanel> {
             side: BorderSide.none,
             showCheckmark: false,
             visualDensity: VisualDensity.compact,
-            onSelected: (_) => setState(() {
-              _segKind = kv.key;
-              _dirty = true;
-            }),
+            onSelected: (_) {
+              if (_segKind == kv.key) return;
+              _noteEditBeforeMutation();
+              setState(() {
+                _segKind = kv.key;
+                _dirty = true;
+              });
+            },
           ),
       ],
     );
@@ -415,6 +454,14 @@ class _RightPanelState extends State<RightPanel> {
           }),
         if (st.hasFix && st.curLat != null && st.curLon != null)
           _wide('移到当前定位', Icons.my_location, () {
+            // 先把未保存的字段改动落盘（自成一步撤销），移位再单独
+            // 压快照——否则一次撤销会把字段改动和移位一起回退。
+            _flushPending(l, widget.sourceCid);
+            if (l.lat == st.curLat && l.lon == st.curLon) {
+              toast(context, '「${_nm(l)}」已在当前定位位置');
+              return;
+            }
+            if (draft) st.pushUndoSnapshot();
             l.lat = st.curLat!;
             l.lon = st.curLon!;
             if (draft) {
@@ -422,11 +469,15 @@ class _RightPanelState extends State<RightPanel> {
             } else {
               st.updateOverlayLabel(widget.sourceCid, l);
             }
+            if (mounted) setState(() {});
             toast(context, '已把「${_nm(l)}」移到当前定位位置');
           }),
-        _wide('完整属性（含照片）…', Icons.photo_camera_back, () {
-          showLabelProperties(context, st, l,
+        _wide('完整属性（含照片）…', Icons.photo_camera_back, () async {
+          await showLabelProperties(context, st, l,
               sourceCid: widget.sourceCid, title: _nm(l));
+          // 对话框可能改了同一 label：无未保存改动时回填控件，避免
+          // 右栏拿旧值保存把对话框的改动覆盖回去。
+          if (mounted && !_dirty) setState(_syncFromWidget);
         }),
       ],
     );
@@ -497,6 +548,7 @@ class _RightPanelState extends State<RightPanel> {
 
   Future<void> _save(BuildContext context, MapLabel l) async {
     _commit(l);
+    _undoPushed = false; // 下一轮编辑重新压快照
     if (widget.sourceCid.isEmpty) {
       st.updateLabel(l);
     } else {
@@ -507,10 +559,13 @@ class _RightPanelState extends State<RightPanel> {
 
   Future<void> _delete(BuildContext context, MapLabel l) async {
     if (widget.sourceCid.isEmpty) {
-      st.removeLabel(l);
+      st.removeLabel(l); // 草稿删除自带快照，可撤销
     } else {
+      // 收藏点删除不可撤销，先确认。
+      if (!await confirmRemoveOverlayLabel(context, l)) return;
       await st.removeOverlayLabel(widget.sourceCid, l);
     }
+    _dirty = false; // 已删除，dispose 不要再把改动写回
     widget.onCleared();
   }
 

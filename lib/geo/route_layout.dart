@@ -143,35 +143,44 @@ class RouteLayout {
 class PoleSpacing {
   PoleSpacing._();
 
-  static double _round(double v, int decimals) {
-    final f = math.pow(10, decimals.clamp(0, 3)).toDouble();
-    return (v * f).roundToDouble() / f;
-  }
-
   /// 抽一段随机档距：结果 ∈ [minM, maxM] 且小数位 ≤ [decimals]。
+  ///
+  /// 在取整单位的整数格上抽：下限向上取整、上限向下取整，
+  /// 保证取整后不越界（旧实现 `_round(hi)` 在 hi=69.6、decimals=0
+  /// 时会返回 70 > max）。区间窄于一个取整单位时优先不超 max。
   static double draw(double minM, double maxM, int decimals,
       [math.Random? random]) {
     var lo = minM, hi = maxM;
     if (!lo.isFinite || lo <= 0) lo = 40;
     if (!hi.isFinite || hi < lo) hi = lo;
+    final f = math.pow(10, decimals.clamp(0, 3)).toDouble();
+    final loU = (lo * f - 1e-9).ceil();
+    final hiU = (hi * f + 1e-9).floor();
+    if (hiU < 1) return 1 / f; // max 小于取整单位：不能返回 0
     final r = random ?? math.Random();
-    var v = lo + r.nextDouble() * (hi - lo);
-    v = _round(v, decimals);
-    // 取整后可能越界（如 69.96→70.0 不越界，39.96→40.0 不越界；保险夹回）
-    if (v < lo) v = _round(lo, decimals);
-    if (v > hi) v = _round(hi, decimals);
-    // min 小于取整单位时 draw 不能返回 0（plan 会死循环）
-    final unit = 1 / math.pow(10, decimals.clamp(0, 3)).toDouble();
-    if (v < unit) v = unit;
-    return v;
+    if (loU > hiU) return hiU / f;
+    final span = hiU - loU + 1;
+    final pick = span > 1 << 30
+        ? (r.nextDouble() * span).floor()
+        : r.nextInt(span);
+    return (loU + pick) / f;
   }
 
-  /// 把总长 [totalM] 切成随机档距序列：各段 ∈ [minM, maxM]（末段除外，
-  /// 见下），和 = totalM。
+  /// 把总长 [totalM] 切成随机档距序列：**任何一段都不超 [maxM]**，
+  /// 和 ≈ totalM（差 < 一个取整单位，且和 ≥ totalM，见下）。
   ///
-  /// 末段口径：剩余 ≤ maxM 时整段收尾；若剩余 < minM 且已有前段，
-  /// 并入前一段（前段可略超 maxM），避免出现几米的碎段。
-  /// 总长本身 < minM 时只有一段（=总长）。
+  /// 算法（整数取整单位上规划，避免浮点取整越界）：
+  /// · 段数 n = ceil(total / max)，这是不超 max 的最少段数；
+  /// · 若 n 段能同时满足 ≥min（n*min ≤ total），逐段在可行区间
+  ///   `[max(min, 剩余-(k-1)*max), min(max, 剩余-(k-1)*min)]` 内随机，
+  ///   保证剩余段数既装得下（不超 max）又不跌破 min；
+  /// · 若不可行（如总长 ∈ (max, 2min)，或 min/max 太接近），
+  ///   n 段均分：每段可小于 min，但绝不超 max。
+  ///   旧实现把 <min 的末段并入前段，40~70 设置下会出现 75~85m 段。
+  /// · 总长 < min 时只有一段（=总长向上取整到取整单位）。
+  ///
+  /// 总长向上取整（和 ≥ totalM）：落点时末段实际几何长度只会
+  /// ≤ 规划值，不会因取整差把末段顶过 max。
   static List<double> plan(double totalM, double minM, double maxM,
       int decimals,
       [math.Random? random]) {
@@ -179,34 +188,40 @@ class PoleSpacing {
     var lo = minM, hi = maxM;
     if (!lo.isFinite || lo <= 0) lo = 40;
     if (!hi.isFinite || hi < lo) hi = lo;
+    final f = math.pow(10, decimals.clamp(0, 3)).toDouble();
+    final loU = (lo * f - 1e-9).ceil();
+    final hiU = (hi * f + 1e-9).floor();
+    if (hiU < 1) {
+      // max 小于取整单位：无法同时满足小数位与不超 max，
+      // 优先不超 max，均分且不取整。
+      final n = math.max(1, (totalM / hi).ceil());
+      return List.filled(n, totalM / n);
+    }
+    final totalU = math.max(1, (totalM * f - 1e-9).ceil());
+    final n = (totalU + hiU - 1) ~/ hiU;
+    final feasibleMin = n * loU <= totalU;
+    final r = random ?? math.Random();
     final out = <double>[];
-    var remaining = totalM;
-    while (remaining > hi) {
-      var s = draw(lo, hi, decimals, random);
-      // 抽完后剩余若落进 (0, min) 碎段区：把本段缩到 remaining-min，
-      // 让末段正好 = min（仍须 ≥ min，否则对半分两段）。
-      if (remaining - s < lo && remaining - s > 0) {
-        // 向下取整保证末段 ≥ lo；四舍五入会把末段压到 lo 以下再被
-        // 合并成超上限的单段（plan(100.6,40,70,0) 曾出 101m 段）。
-        final f = math.pow(10, decimals.clamp(0, 3)).toDouble();
-        s = remaining - lo >= lo
-            ? ((remaining - lo) * f).floorToDouble() / f
-            : _round(remaining / 2, decimals);
-        if (s < lo) s = lo;
+    var remaining = totalU;
+    for (var i = 0; i < n - 1; i++) {
+      final k = n - i; // 含本段的剩余段数
+      final int s;
+      if (feasibleMin) {
+        final low = math.max(loU, remaining - (k - 1) * hiU);
+        final high = math.min(hiU, remaining - (k - 1) * loU);
+        // low ≤ high 由可行性不变量保证（remaining ∈ [k*loU, k*hiU]）
+        final span = high - low + 1;
+        s = span > 1 << 30
+            ? low + (r.nextDouble() * span).floor()
+            : low + r.nextInt(span);
+      } else {
+        // 均分：取剩余均值（向下取整防超 max，且保证剩余装得下）
+        s = math.min(hiU, math.max(1, remaining ~/ k));
       }
-      out.add(s);
+      out.add(s / f);
       remaining -= s;
     }
-    if (remaining > 0) {
-      // 末段也按 decimals 取整（与总长的差 < 半个最小单位，落点仍以
-      // 终点收尾，显示数值的小数位严格合规）。
-      final tail = _round(remaining, decimals);
-      if (remaining < lo && out.isNotEmpty) {
-        out[out.length - 1] = _round(out.last + remaining, decimals);
-      } else if (tail > 0) {
-        out.add(tail);
-      }
-    }
+    out.add(remaining / f);
     return out;
   }
 }

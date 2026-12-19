@@ -7,6 +7,10 @@ class GeoConvert {
   GeoConvert._();
 
   static const double _pi = 3.1415926535897932384626;
+
+  /// BD-09 专用系数 `x_pi = π * 3000 / 180`（百度官方算法）。
+  /// GCJ-02↔BD-09 的正弦/余弦扰动项必须用它，误用 π 会偏 25~77 米。
+  static const double _xPi = _pi * 3000.0 / 180.0;
   static const double _a = 6378245.0; // 长半轴
   static const double _ee = 0.00669342162296594323; // 偏心率平方
 
@@ -47,16 +51,16 @@ class GeoConvert {
   /// GCJ-02 -> BD-09。
   static List<double> gcj02ToBd09(double lat, double lon) {
     final x = lon, y = lat;
-    final z = math.sqrt(x * x + y * y) + 0.00002 * math.sin(y * _pi);
-    final theta = math.atan2(y, x) + 0.000003 * math.cos(x * _pi);
+    final z = math.sqrt(x * x + y * y) + 0.00002 * math.sin(y * _xPi);
+    final theta = math.atan2(y, x) + 0.000003 * math.cos(x * _xPi);
     return [z * math.sin(theta) + 0.006, z * math.cos(theta) + 0.0065];
   }
 
   /// BD-09 -> GCJ-02。
   static List<double> bd09ToGcj02(double lat, double lon) {
     final x = lon - 0.0065, y = lat - 0.006;
-    final z = math.sqrt(x * x + y * y) - 0.00002 * math.sin(y * _pi);
-    final theta = math.atan2(y, x) - 0.000003 * math.cos(x * _pi);
+    final z = math.sqrt(x * x + y * y) - 0.00002 * math.sin(y * _xPi);
+    final theta = math.atan2(y, x) - 0.000003 * math.cos(x * _xPi);
     return [z * math.sin(theta), z * math.cos(theta)];
   }
 

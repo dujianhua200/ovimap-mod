@@ -187,6 +187,8 @@ class _HomePageState extends State<HomePage> {
           tdtKey: st.tiandituKey, nearLat: near[0], nearLon: near[1],
           // 高德/天地图检索 POI 实测为 GCJ-02；按用户设置决定是否纠偏（默认开）
           convertGcj: st.tdtConvertGcj);
+    } on SearchSupersededException {
+      return; // 旧搜索被新搜索取代，静默
     } catch (e) {
       if (!mounted) return;
       setState(() => _searching = false);
@@ -1123,17 +1125,18 @@ class _HomePageState extends State<HomePage> {
     void eat(List<MapLabel> ls) {
       for (final e in ls) {
         refs.addAll(e.photoPaths);
+        refs.addAll(e.attachments.map((a) => a.file));
       }
     }
 
     eat(st.labels);
     for (final m in st.collections) {
-      eat(await st.store.loadCollection(m.id));
+      eat(await st.store.tryLoadCollection(m.id) ?? const []);
     }
     final p = await PhotoService.purgeOrphans([refs]);
     if (mounted) {
       toast(context,
-          '存储清理完成：图源缓存${n > 0 ? '已清' : '无'} · 未引用照片${p > 0 ? '已清 $p 个' : '无'}');
+          p == -1 ? '有工程文件损坏，已中止照片清理（数据未动）' : '存储清理完成：图源缓存${n > 0 ? '已清' : '无'} · 未引用照片${p > 0 ? '已清 $p 个' : '无'}');
     }
   }
 
