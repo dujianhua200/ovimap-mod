@@ -223,11 +223,12 @@ class OverpassClient {
   /// 失败时记入冷却期，同样让导出立刻走内置底图。
   static Future<void> warmUpProbe(List<String> endpoints,
       {Duration budget = const Duration(milliseconds: 2000)}) async {
-    if (_warmProbeResult != null) return;
+    if (_warmProbeResult == true) return; // 只缓存成功；失败下次重试
     try {
-      _warmProbeResult = await _probeAll(endpoints, budget);
+      final ok = await _probeAll(endpoints, budget);
+      _warmProbeResult = ok ? true : null;
     } catch (_) {
-      _warmProbeResult = false;
+      _warmProbeResult = null;
     }
   }
 

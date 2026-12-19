@@ -151,6 +151,8 @@ class ExportSaver {
         return 'text/plain';
       case 'zip':
         return 'application/zip';
+      case 'ovimap':
+        return 'application/octet-stream';
       case 'pdf':
         return 'application/pdf';
       default:
@@ -162,11 +164,11 @@ class ExportSaver {
   static Future<bool> _share(ScaffoldMessengerState? messenger, File file,
       String name, Rect origin) async {
     try {
-      await Share.shareXFiles(
+      final result = await Share.shareXFiles(
           <XFile>[XFile(file.path, mimeType: mimeOf(name))],
           subject: name,
           sharePositionOrigin: origin);
-      return true;
+      return result.status != ShareResultStatus.dismissed;
     } catch (e) {
       _notify(messenger, '分享失败：$e');
       return false;

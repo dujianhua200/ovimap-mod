@@ -160,6 +160,9 @@ class PoleSpacing {
     // 取整后可能越界（如 69.96→70.0 不越界，39.96→40.0 不越界；保险夹回）
     if (v < lo) v = _round(lo, decimals);
     if (v > hi) v = _round(hi, decimals);
+    // min 小于取整单位时 draw 不能返回 0（plan 会死循环）
+    final unit = 1 / math.pow(10, decimals.clamp(0, 3)).toDouble();
+    if (v < unit) v = unit;
     return v;
   }
 
@@ -183,9 +186,13 @@ class PoleSpacing {
       // 抽完后剩余若落进 (0, min) 碎段区：把本段缩到 remaining-min，
       // 让末段正好 = min（仍须 ≥ min，否则对半分两段）。
       if (remaining - s < lo && remaining - s > 0) {
+        // 向下取整保证末段 ≥ lo；四舍五入会把末段压到 lo 以下再被
+        // 合并成超上限的单段（plan(100.6,40,70,0) 曾出 101m 段）。
+        final f = math.pow(10, decimals.clamp(0, 3)).toDouble();
         s = remaining - lo >= lo
-            ? _round(remaining - lo, decimals)
+            ? ((remaining - lo) * f).floorToDouble() / f
             : _round(remaining / 2, decimals);
+        if (s < lo) s = lo;
       }
       out.add(s);
       remaining -= s;

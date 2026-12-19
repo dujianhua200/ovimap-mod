@@ -629,6 +629,7 @@ class AppState extends ChangeNotifier {
         folderId: fromMeta.first.folder,
         editMode: fromMeta.first.editMode,
         labels: from,
+        clearDraftNow: false,
       );
     }
 
@@ -650,7 +651,7 @@ class AppState extends ChangeNotifier {
           kind: 'mark',
           folderId: toFolder,
           editMode: 'design',
-          labels: toLabels);
+          labels: toLabels, clearDraftNow: false);
     } else {
       toCid = target.id;
       toLabels = await store.loadCollection(toCid);
@@ -662,7 +663,7 @@ class AppState extends ChangeNotifier {
           kind: 'mark',
           folderId: toFolder,
           editMode: 'design',
-          labels: toLabels);
+          labels: toLabels, clearDraftNow: false);
     }
     await refreshCollections();
     overlayLabels[toCid] = await store.loadCollection(toCid);
@@ -696,7 +697,7 @@ class AppState extends ChangeNotifier {
     if (meta == null) {
       ls = [l];
       cid = await store.finishCollection(
-          name: kMarkBook, kind: 'mark', folderId: '', editMode: 'design', labels: ls);
+          name: kMarkBook, kind: 'mark', folderId: '', editMode: 'design', labels: ls, clearDraftNow: false);
     } else {
       cid = meta.id;
       ls = await store.loadCollection(cid);
@@ -712,7 +713,7 @@ class AppState extends ChangeNotifier {
           kind: 'mark',
           folderId: '',
           editMode: 'design',
-          labels: ls);
+          labels: ls, clearDraftNow: false);
     }
     await refreshCollections();
     // 自动在地图上显示（首点自动开显，后续保持）。
@@ -729,7 +730,7 @@ class AppState extends ChangeNotifier {
     for (var i = idx - 1; i >= 0; i--) {
       final e = labels[i];
       if (!isLineMember(e)) continue;
-      if (l.lineGroupId.isEmpty || e.lineGroupId == l.lineGroupId) {
+      if (l.lineGroupId.isNotEmpty && e.lineGroupId == l.lineGroupId) {
         return e;
       }
     }
@@ -790,11 +791,9 @@ class AppState extends ChangeNotifier {
         _undoSnapshots.clear(); // 快照损坏：清空防止反复失败
       }
     }
-    if (labels.isEmpty) return;
-    _pushRedo(currentSnapshot);
-    labels.removeLast();
-    _saveDraft();
-    notifyListeners();
+    // 栈空=没有上一步（重启后/刚打开工程），无操作。
+    // 旧逻辑退化为删最后一个点，误点撤销会丢点且移动端无重做。
+    return;
   }
 
   /// 重做上一次撤销（与 [undoDraft] 对偶）。
@@ -809,6 +808,10 @@ class AppState extends ChangeNotifier {
       labels = arr
           .map((e) => MapLabel.fromJson(e as Map<String, dynamic>))
           .toList();
+      if (autoRouteActive) {
+        _autoRouteCount =
+            labels.where((l) => l.lineGroupId == _autoRouteGid).length;
+      }
       _saveDraft();
       notifyListeners();
     } catch (_) {
@@ -1331,7 +1334,7 @@ class AppState extends ChangeNotifier {
     for (final e in labels) {
       if (e.name.startsWith(pfx)) startNo++;
     }
-    final base = labels.length;
+    final base = _seqAfter(labels) - 1;
     for (var i = 0; i < pts.length; i++) {
       final l = MapLabel(
         typeId: typeId,
@@ -1386,7 +1389,7 @@ class AppState extends ChangeNotifier {
     for (final e in labels) {
       if (e.name.startsWith(pfx)) startNo++;
     }
-    final base = labels.length;
+    final base = _seqAfter(labels) - 1;
     for (var i = 0; i < poles.length; i++) {
       final l = poles[i];
       l.seq = base + i + 1;
@@ -1451,7 +1454,7 @@ class AppState extends ChangeNotifier {
     }
     final l = MapLabel(
       typeId: autoRouteTypeId,
-      seq: labels.length + 1,
+      seq: _seqAfter(labels),
       lat: lat,
       lon: lon,
       lineGroupId: _autoRouteGid,
@@ -1577,6 +1580,8 @@ class AppState extends ChangeNotifier {
 
   /// 打开收藏到编辑器。
   Future<void> openCollection(CollectionMeta meta) async {
+    _undoSnapshots.clear(); // 跨工程撤销会把旧工程点位写进新工程，必须清栈
+    _redoSnapshots.clear();
     final ls = await store.loadCollection(meta.id);
     labels = ls.map((e) => e.clone()).toList();
     projectName = meta.name;
@@ -1610,6 +1615,8 @@ class AppState extends ChangeNotifier {
       editMode: editModeName,
       labels: labels,
     );
+    _undoSnapshots.clear();
+    _redoSnapshots.clear();
     // 保存后复位：下一次保存是全新工程，不会误覆盖
     activeCollectionId = '';
     _openedForEdit = false;
@@ -1887,7 +1894,7 @@ class AppState extends ChangeNotifier {
     final r = KmlImporter.parse(xml);
     if (r == null) return null;
     pushUndoSnapshot();
-    final base = labels.length;
+    final base = _seqAfter(labels) - 1;
     for (var i = 0; i < r.labels.length; i++) {
       r.labels[i].seq = base + i + 1;
     }
@@ -1906,7 +1913,6 @@ class AppState extends ChangeNotifier {
       List<MapLabel> target, List<MapLabel> boxes, bool overwriteSame) {
     const samePosMeters = 5.0;
     final toAdd = <MapLabel>[];
-    var updatedCount = 0;
 
     for (final box in boxes) {
       MapLabel? hit;
@@ -1934,7 +1940,6 @@ class AppState extends ChangeNotifier {
           hit.styleColor = box.styleColor;
           hit.styleWidth = box.styleWidth;
           // 注意：不覆盖 closedArea，因为箱体通常不设置此属性
-          updatedCount++;
         }
         // 如果不覆盖，则跳过（不添加新点）
       } else {
@@ -1945,7 +1950,7 @@ class AppState extends ChangeNotifier {
 
     // 为新点分配 seq
     for (var i = 0; i < toAdd.length; i++) {
-      toAdd[i].seq = target.length + updatedCount + i + 1;
+      toAdd[i].seq = _seqAfter(target) + i;
     }
     return toAdd;
   }
@@ -1988,6 +1993,7 @@ class AppState extends ChangeNotifier {
       folderId: '',
       editMode: editModeName,
       labels: measurePts,
+      clearDraftNow: false,
     );
     measurePts = [];
     await refreshCollections();
@@ -2048,6 +2054,7 @@ class AppState extends ChangeNotifier {
       folderId: '',
       editMode: editModeName,
       labels: recordPts,
+      clearDraftNow: false,
     );
     recording = false;
     recordPaused = false;

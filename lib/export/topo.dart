@@ -142,9 +142,12 @@ class Topology {
     return false;
   }
 
-  static bool _isDescendant(TopoNode n, TopoNode child) {
+  static bool _isDescendant(TopoNode n, TopoNode child,
+      [Set<TopoNode>? seen]) {
+    seen ??= <TopoNode>{};
+    if (!seen.add(n)) return false; // 成环防护，防递归爆栈
     for (final c in n.children) {
-      if (identical(c, child) || _isDescendant(c, child)) return true;
+      if (identical(c, child) || _isDescendant(c, child, seen)) return true;
     }
     return false;
   }
@@ -158,10 +161,13 @@ class Topology {
     return out;
   }
 
-  static void _flatten(TopoNode n, List<TopoNode> out) {
+  static void _flatten(TopoNode n, List<TopoNode> out,
+      [Set<TopoNode>? seen]) {
+    seen ??= <TopoNode>{};
+    if (!seen.add(n)) return; // 成环防护
     out.add(n);
     for (final c in n.children) {
-      _flatten(c, out);
+      _flatten(c, out, seen);
     }
   }
 

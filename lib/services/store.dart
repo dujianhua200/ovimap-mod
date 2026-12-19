@@ -201,18 +201,25 @@ class LabelStore {
 
   // ---- 草稿 ----
 
+  Future<void> _draftQueue = Future<void>.value();
+
   Future<void> saveDraft(List<MapLabel> labels,
-      [String projectName = '', String folderId = '', String editMode = 'design']) async {
-    try {
-      final dir = await labelsDir();
-      final o = <String, dynamic>{
-        'labels': labels.map((l) => l.toJson()).toList(),
-        'projectName': projectName,
-        'folderId': folderId,
-        'editMode': editMode,
-      };
-      await _writeWithBackup(File('${dir.path}/draft.json'), jsonEncode(o));
-    } catch (_) {}
+      [String projectName = '', String folderId = '', String editMode = 'design']) {
+    // 调用时同步序列化（防引用被后续编辑改掉）+ 串行队列
+    // （防快速打点并发写互相覆盖、旧内容回滚新数据）
+    final content = jsonEncode(<String, dynamic>{
+      'labels': labels.map((l) => l.toJson()).toList(),
+      'projectName': projectName,
+      'folderId': folderId,
+      'editMode': editMode,
+    });
+    _draftQueue = _draftQueue.then((_) async {
+      try {
+        final dir = await labelsDir();
+        await _writeWithBackup(File('${dir.path}/draft.json'), content);
+      } catch (_) {}
+    });
+    return _draftQueue;
   }
 
   Future<DraftMeta> loadDraftMeta() async {
@@ -794,10 +801,20 @@ await _writeWithBackup(
 /// 原子写：先写临时文件再 rename 覆盖。程序意外退出/断电恰好发生在
 /// 写入瞬间时，目标文件要么是旧版完整内容、要么是新版完整内容，
 /// 绝不会是写一半的坏文件（草稿每次打点都存，这是防丢的最后一环）。
+int _tmpSeq = 0;
 Future<void> _atomicWrite(File f, Future<void> Function(File) write) async {
-  final tmp = File('${f.path}.tmp');
+  // tmp 名唯一：并发保存不共用同一临时文件互相截断
+  final tmp = File('${f.path}.${_tmpSeq++}.tmp');
   try {
     await write(tmp);
+  } catch (_) {
+    // 写 tmp 失败（磁盘满/IO 错）：目标好文件绝不能动，删半截 tmp 后抛错
+    try {
+      if (tmp.existsSync()) tmp.deleteSync();
+    } catch (_) {}
+    rethrow;
+  }
+  try {
     await tmp.rename(f.path);
   } catch (_) {
     // rename 失败（如目标属主异常 root:644）：删目标后重试一次，
