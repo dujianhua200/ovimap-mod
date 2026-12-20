@@ -2289,6 +2289,102 @@ class DxfExporter {
     ];
   }
 
+  /// **平行线束内侧边线抑制**。
+  ///
+  /// 55555.dxf 实测：斜向主路+辅路+匝道 3 条中心线间距约
+  /// 6 图纸单位，各自双边线（边线对间距 3.0）形成等距线束，
+  /// 看着不像道路。判据：一条边线沿线多数采样点**两侧**都有
+  /// 距离 0.8~3.6 单位的平行边线（方向夹角 cos>0.94、投影覆盖
+  /// 采样点），即为线束内侧线，整条抑制；最外侧两条只有单侧
+  /// 邻居，保留成单幅道路。单条道路的两条边线互为单侧邻居，
+  /// 不受影响；真平行路间距大同样保留；双幅 trunk 内侧边线一侧邻居
+  /// 距 4.5（自身路宽），不在阈值内，不误抑制（v352/v353 锁）。
+  /// 阈值 3.6 = 实测线束间距 3.0 留 20% 错位余量。
+  static List<List<List<double>>> _suppressInnerParallelEdges(
+    List<List<List<double>>> edges,
+  ) {
+    if (edges.length < 4) return edges;
+    const maxDist = 3.6;
+    const minDist = 0.8;
+    const cell = 5.0;
+    // 全部边线切 ≤8 单位小段登记网格：[ax,ay,bx,by,edgeIdx]
+    final grid = <int, List<List<double>>>{};
+    int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
+    for (var ei = 0; ei < edges.length; ei++) {
+      final e = edges[ei];
+      for (var k = 1; k < e.length; k++) {
+        final a = e[k - 1], b = e[k];
+        final ex = b[0] - a[0], ey = b[1] - a[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        if (el < 1e-9) continue;
+        final pieces = el > 8 ? (el / 8).ceil() : 1;
+        for (var pi = 0; pi < pieces; pi++) {
+          final t0 = pi / pieces, t1 = (pi + 1) / pieces;
+          final ax = a[0] + ex * t0, ay = a[1] + ey * t0;
+          final bx = a[0] + ex * t1, by = a[1] + ey * t1;
+          final seg = <double>[ax, ay, bx, by, ei.toDouble()];
+          final gx0 = ((math.min(ax, bx) - maxDist) / cell).floor();
+          final gx1 = ((math.max(ax, bx) + maxDist) / cell).floor();
+          final gy0 = ((math.min(ay, by) - maxDist) / cell).floor();
+          final gy1 = ((math.max(ay, by) + maxDist) / cell).floor();
+          for (var gx = gx0; gx <= gx1; gx++) {
+            for (var gy = gy0; gy <= gy1; gy++) {
+              (grid[gkey(gx, gy)] ??= <List<double>>[]).add(seg);
+            }
+          }
+        }
+      }
+    }
+
+    final dropped = <int>{};
+    for (var ei = 0; ei < edges.length; ei++) {
+      final e = edges[ei];
+      var samples = 0, bothSides = 0;
+      for (var k = 1; k < e.length; k++) {
+        final a = e[k - 1], b = e[k];
+        final ex = b[0] - a[0], ey = b[1] - a[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        if (el < 1e-9) continue;
+        final ux = ex / el, uy = ey / el;
+        final n = math.max(1, (el / 4).ceil());
+        for (var si = 0; si < n; si++) {
+          final t = (si + 0.5) / n;
+          final px = a[0] + ex * t, py = a[1] + ey * t;
+          samples++;
+          var hasPos = false, hasNeg = false;
+          final list = grid[gkey((px / cell).floor(), (py / cell).floor())];
+          if (list == null) continue;
+          for (final sg in list) {
+            if (sg[4].toInt() == ei) continue;
+            final sx = sg[2] - sg[0], sy = sg[3] - sg[1];
+            final sl = math.sqrt(sx * sx + sy * sy);
+            if (sl < 1e-9) continue;
+            if ((ux * sx + uy * sy).abs() / sl < 0.94) continue;
+            // 采样点到邻段的投影须落在段内（重叠覆盖）
+            final proj = (px - sg[0]) * sx / sl + (py - sg[1]) * sy / sl;
+            if (proj < -1 || proj > sl + 1) continue;
+            final signed = (px - sg[0]) * (-uy) + (py - sg[1]) * ux;
+            // signed 为采样点相对邻段的侧向偏移（本段法向系）
+            if (signed.abs() < minDist || signed.abs() > maxDist) continue;
+            if (signed > 0) {
+              hasNeg = true;
+            } else {
+              hasPos = true;
+            }
+            if (hasPos && hasNeg) break;
+          }
+          if (hasPos && hasNeg) bothSides++;
+        }
+      }
+      if (samples >= 3 && bothSides >= samples * 0.6) dropped.add(ei);
+    }
+    if (dropped.isEmpty) return edges;
+    return [
+      for (var i = 0; i < edges.length; i++)
+        if (!dropped.contains(i)) edges[i],
+    ];
+  }
+
   /// **路口转角封口（v3.53，射程与错位兜底扩充）**。
   ///
   /// 缺口机制（98989.dxf 实测）：双源同一条支路北半截取新源、
@@ -4343,6 +4439,7 @@ class DxfExporter {
       }
       if (edgeSink != null) {
         var edges = _dedupeEdgeLines(edgeSink);
+        edges = _suppressInnerParallelEdges(edges);
         edges = _closeEdgeCorners(edges, buildingClip);
         for (final e in edges) {
           _appendPolyline(c, 'DaoLuBian', e, version: version);
