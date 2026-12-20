@@ -2289,21 +2289,33 @@ class DxfExporter {
     ];
   }
 
-  /// **路口转角封口（v3.53）**。
+  /// **路口转角封口（v3.53，射程与错位兜底扩充）**。
   ///
   /// 缺口机制（98989.dxf 实测）：双源同一条支路北半截取新源、
   /// 南半截取老源时，主路边线被支路胶囊修剪后停在距支路边线
   /// 2~3 单位处，转角是开口的。边线端点沿自身方向延伸
-  /// ≤3.5 单位能碰到异边线段时，把端点延长到交点封口
+  /// ≤[maxExt] 单位能碰到异边线段时，把端点延长到交点封口
   /// （只追加交点、不动原有点）；延伸段穿入建筑环则不延；
   /// 端点已贴在异边线上（已接上）或射程内无异边线（真断头）
   /// 不动。全部按延伸前的边线快照计算，不链式延伸。
+  ///
+  /// 射程 3.5 → 6 单位：支路中心线差几米不到主路（双源去重
+  /// 删掉连接段、走廊裁剪、源数据本身未接上）时，边线缺口
+  /// 常有 4~6 单位（约一条路幅），3.5 够不着、T 字口整段
+  /// 开口。6 单位仍小于真断头与邻路的常见间距，且只在
+  /// 延伸方向上确有异边线时才接，不会凭空造线。
+  ///
+  /// 错位兜底：双源支路与主路边线错开时，沿自身方向的射线
+  /// 可能从异边线端点旁擦过（无交点），或主路边线被胶囊
+  /// 剪出的缺口端点与支路边线不在同一条直线上。射线落空
+  /// 时改连异边线上的最近点（方向须大致朝前、平行重叠的
+  /// 邻路不连），把转角斜接封上，不留悬空端点。
   static List<List<List<double>>> _closeEdgeCorners(
     List<List<List<double>>> edges,
     _BuildingClip? buildingClip,
   ) {
     if (edges.length < 2) return edges;
-    const maxExt = 3.5;
+    const maxExt = 6.0;
     const cell = 4.0;
 
     // 全部边线段网格：[ax, ay, bx, by, edgeIdx, stamp]
@@ -2342,8 +2354,9 @@ class DxfExporter {
       final gx = (pt[0] / cell).floor(), gy = (pt[1] / cell).floor();
       final out = <List<double>>[];
       queryStamp++;
-      for (var ox = -1; ox <= 1; ox++) {
-        for (var oy = -1; oy <= 1; oy++) {
+      // 射程 6 单位 > 格边长 4：查 ±2 格才保证射程内异边线不漏。
+      for (var ox = -2; ox <= 2; ox++) {
+        for (var oy = -2; oy <= 2; oy++) {
           final list = grid[gkey(gx + ox, gy + oy)];
           if (list == null) continue;
           for (final sg in list) {
@@ -2397,6 +2410,9 @@ class DxfExporter {
       final cands = nearSegs(end, selfIdx);
       var bestT = double.infinity;
       List<double>? bestPt;
+      // 错位兜底候选：异边线上的最近点（射线落空时用）。
+      var nearD = double.infinity;
+      List<double>? nearPt;
       for (final sg in cands) {
         // 包围盒粗筛：整段都在射程外（端点 ±maxExt 盒外）的跳过
         if (math.max(sg[0], sg[2]) < end[0] - maxExt ||
@@ -2408,6 +2424,30 @@ class DxfExporter {
         // 端点已贴在异边线上（已接上）→ 不动，免得穿过路口去够远边
         if (dist2ToSeg(end, sg) < 0.0025) return null;
         final ex = sg[2] - sg[0], ey = sg[3] - sg[1];
+        final el = math.sqrt(ex * ex + ey * ey);
+        // —— 最近点候选（错位兜底）——
+        if (el > 1e-12) {
+          var sNear = ((end[0] - sg[0]) * ex + (end[1] - sg[1]) * ey) /
+              (el * el);
+          if (sNear < 0) sNear = 0;
+          if (sNear > 1) sNear = 1;
+          final qx = sg[0] + ex * sNear, qy = sg[1] + ey * sNear;
+          final vx2 = qx - end[0], vy2 = qy - end[1];
+          final d = math.sqrt(vx2 * vx2 + vy2 * vy2);
+          if (d > 0.05 && d <= maxExt && d < nearD) {
+            // 方向须大致朝前（不回头连身后的线）；
+            // 与异边线近乎平行且投影落在段中部 = 并行邻路，
+            // 横连过去是错的，只许连其端部（沿路缺口/转角）。
+            final cosFwd = (ux * vx2 + uy * vy2) / d;
+            final cosPar = (ux * ex + uy * ey).abs() / el;
+            final midParallel =
+                cosPar > 0.9 && sNear > 0.15 && sNear < 0.85;
+            if (cosFwd >= 0.3 && !midParallel) {
+              nearD = d;
+              nearPt = [qx, qy];
+            }
+          }
+        }
         final den = ux * ey - uy * ex;
         if (den.abs() < 1e-12) continue; // 平行，无交点
         final vx = sg[0] - end[0], vy = sg[1] - end[1];
@@ -2418,9 +2458,12 @@ class DxfExporter {
           bestPt = [end[0] + ux * t, end[1] + uy * t];
         }
       }
-      if (bestPt == null) return null;
-      if (extBlocked(end, bestPt)) return null;
-      return bestPt;
+      // 射线交点优先（沿自身方向直延，转角最规整）；
+      // 落空才用最近点斜接（错位封口）。
+      final pt = bestPt ?? nearPt;
+      if (pt == null) return null;
+      if (extBlocked(end, pt)) return null;
+      return pt;
     }
 
     final out = <List<List<double>>>[];
