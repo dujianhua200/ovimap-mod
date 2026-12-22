@@ -115,6 +115,15 @@ enum RoadStyle {
   final String label;
 }
 
+/// 已转换到图纸坐标并完成简化的道路渲染数据。
+class _RoadRenderPath {
+  final RoadPoly road;
+  final List<List<double>> pts;
+  final double halfWidth;
+
+  const _RoadRenderPath(this.road, this.pts, this.halfWidth);
+}
+
 class DxfExporter {
   DxfExporter._();
 
@@ -1126,15 +1135,99 @@ class DxfExporter {
     return nrm;
   }
 
-  /// 沿折线法向整体偏移 [off] 米（正=左法向，负=右法向），返回偏移后折线（不闭合）。
+  /// 沿折线法向整体偏移 [off]（正=左法向，负=右法向），返回偏移后折线（不闭合）。
+  ///
+  /// 转角使用相邻两条偏移直线的真实交点（miter），而不是把平均法向端点直接相连；
+  /// 接近掉头的尖角或 miter 伸出过长时改为 bevel，避免道路边线出现长尖刺、
+  /// 自交和转角宽度忽大忽小。
   static List<List<double>> _offsetPolyline(List<List<double>> pts, double off) {
     final n = pts.length;
     if (n < 2) return const [];
-    final nrm = _avgNormals(pts);
-    return [
-      for (var i = 0; i < n; i++)
-        [pts[i][0] + nrm[i][0] * off, pts[i][1] + nrm[i][1] * off]
+    if (off.abs() < 1e-9) {
+      return [for (final p in pts) [p[0], p[1]]];
+    }
+
+    final dirs = <List<double>>[
+      for (var i = 0; i < n - 1; i++) _dir(pts[i], pts[i + 1]),
     ];
+    List<double> normalOf(List<double> d) => [-d[1], d[0]];
+
+    final firstN = normalOf(dirs.first);
+    final out = <List<double>>[
+      [pts.first[0] + firstN[0] * off, pts.first[1] + firstN[1] * off],
+    ];
+
+    double cross2(List<double> a, List<double> b) =>
+        a[0] * b[1] - a[1] * b[0];
+
+    for (var i = 1; i < n - 1; i++) {
+      final u0 = dirs[i - 1];
+      final u1 = dirs[i];
+      final n0 = normalOf(u0);
+      final n1 = normalOf(u1);
+      final den = cross2(u0, u1);
+
+      if (den.abs() < 1e-6) {
+        final dot = u0[0] * u1[0] + u0[1] * u1[1];
+        if (dot >= 0) {
+          // 同向共线：平均法向即可。
+          var nx = n0[0] + n1[0];
+          var ny = n0[1] + n1[1];
+          final len = math.sqrt(nx * nx + ny * ny);
+          if (len < 1e-9) {
+            nx = n0[0];
+            ny = n0[1];
+          } else {
+            nx /= len;
+            ny /= len;
+          }
+          out.add([pts[i][0] + nx * off, pts[i][1] + ny * off]);
+        } else {
+          // 近似掉头：miter 交点在无穷远，用两个偏移端点做斜接（bevel）。
+          out.add([pts[i][0] + n0[0] * off, pts[i][1] + n0[1] * off]);
+          out.add([pts[i][0] + n1[0] * off, pts[i][1] + n1[1] * off]);
+        }
+        continue;
+      }
+
+      // p_i + n0*off + u0*t = p_i + n1*off + u1*s
+      final rhsX = (n1[0] - n0[0]) * off;
+      final rhsY = (n1[1] - n0[1]) * off;
+      final t = (rhsX * u1[1] - rhsY * u1[0]) / den;
+      final qx = pts[i][0] + n0[0] * off + u0[0] * t;
+      final qy = pts[i][1] + n0[1] * off + u0[1] * t;
+
+      // 锐角处真实 miter 可能伸出很远；超过 2.5 倍偏移量时改 bevel。
+      final miterDx = qx - pts[i][0];
+      final miterDy = qy - pts[i][1];
+      final miterLen = math.sqrt(miterDx * miterDx + miterDy * miterDy);
+      if (miterLen > off.abs() * 2.5) {
+        out.add([pts[i][0] + n0[0] * off, pts[i][1] + n0[1] * off]);
+        out.add([pts[i][0] + n1[0] * off, pts[i][1] + n1[1] * off]);
+      } else {
+        out.add([qx, qy]);
+      }
+    }
+
+    final lastN = normalOf(dirs.last);
+    out.add([pts.last[0] + lastN[0] * off, pts.last[1] + lastN[1] * off]);
+    return out;
+  }
+
+  /// 折线顶点处的切线方向（转角取前后两段方向的平均；退化时回退到有效段）。
+  static List<double> _vertexTangent(List<List<double>> pts, int i) {
+    final n = pts.length;
+    if (n < 2) return const [1.0, 0.0];
+    if (i <= 0) return _dir(pts[0], pts[1]);
+    if (i >= n - 1) return _dir(pts[n - 2], pts[n - 1]);
+
+    final d0 = _dir(pts[i - 1], pts[i]);
+    final d1 = _dir(pts[i], pts[i + 1]);
+    var x = d0[0] + d1[0];
+    var y = d0[1] + d1[1];
+    final len = math.sqrt(x * x + y * y);
+    if (len < 1e-9) return d1;
+    return [x / len, y / len];
   }
 
   static List<double> _dir(List<double> a, List<double> b) {
@@ -1591,15 +1684,38 @@ class DxfExporter {
   /// 在缓冲内就保留整条 —— 一条跨 14 公里的省道只要擦过线路边，整条进图。
   ///
   /// ## 算法
-  /// 逐线段判断两端点是否在缓冲内：
+  /// 加密后逐小段判断两端点是否在缓冲内：
   ///  · 两端都在 → 并入当前段；
   ///  · 一端在内 → 做**线性插值截断**（二分找边界点），把交叉处收口；
   ///  · 两端都在外 → 断开当前段。
+  ///
+  /// 加密是为了捕获“长线段两端在外、中间穿过缓冲”的交叉路口。
   ///
   /// 这样图面上只留下"贴着杆路那一截"，其余全部丢弃。
   static List<List<List<double>>> _splitByRouteBuffer(
       List<List<double>> pts, bool Function(double lat, double lon) near) {
     if (pts.length < 2) return const [];
+
+    // 一条长直线可能两端都在缓冲外、中间却穿过线路缓冲（与短杆路垂直相交的
+    // 主干道最常见）。只检查原始端点会把这种路整段漏掉，因此先按约 10m 加密，
+    // 让“外→内→外”的区间能被状态机和二分交点捕获。加密点共线，后续道路
+    // Douglas-Peucker 简化会清掉，不会增加最终 DXF 顶点。
+    final sampled = <List<double>>[];
+    for (var i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      if (sampled.isEmpty) sampled.add(a);
+      final lenM = _haversine(a[0], a[1], b[0], b[1]);
+      final steps = math.max(1, (lenM / 10.0).ceil());
+      for (var s = 1; s <= steps; s++) {
+        final t = s / steps;
+        sampled.add([
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+        ]);
+      }
+    }
+    pts = sampled;
 
     final out = <List<List<double>>>[];
     var cur = <List<double>>[];
@@ -2571,17 +2687,20 @@ class DxfExporter {
       // 沿"从路面指向建筑"的方向推开，推开量 = 该处路面半宽的增量。
       //
       // 实现取近似（够用且快）：
-      //   · 只在 `roadWidthScale > 1` 时启用；
-      //   · 推开量 = (该处道路半宽) - (该处道路默认半宽)，即"加宽了多少"；
+      //   · 道路确实有加宽量时启用（倍数加宽或自定义宽度均可）；
+      //   · 推开量 = (该处道路当前半宽) - (该处道路默认半宽)，即"加宽了多少"；
+      //   · 只处理加宽后路面可能碰到的建筑，避免把远处建筑整体平移；
       //   · 方向用"建筑质心 → 最近路面点"的方向，整栋统一平移，
       //     避免逐顶点推导致建筑变形。
-      final pushM = roadWidthScale > 1.0;
+      // 细线模式没有实际路面宽度，不触发建筑避让。
+      final pushM = roadStyle != RoadStyle.hairline &&
+          (roadWidthScale > 1.0 || roadWidthMm != null);
       final ringsPerBld = <List<List<List<double>>>>[];
       for (final b in bm.buildings) {
         var rings = _toCartRings(b, baseLon, baseLat, scaleX, scaleY);
         if (pushM && rings.isNotEmpty) {
           rings = _pushBuildingOffRoads(rings, bm.roads, baseLon, baseLat,
-              scaleX, scaleY, scale, roadWidthScale);
+              scaleX, scaleY, scale, roadWidthScale, roadWidthMm);
         }
         ringsPerBld.add(rings);
         for (final ring in rings) {
@@ -2624,11 +2743,45 @@ class DxfExporter {
 
     // —— 道路（单线/双线可选，按等级分级；路名居中标注可按等级过滤）——
     if (layerRoads) {
+      final unitsPerMeter = scale / 1000.0;
+      final roadViews = <_RoadRenderPath>[];
+      final roadGroups = <String, List<_RoadRenderPath>>{};
       for (final r in bm.roads) {
-        _appendRoadDualAndCenter(c, lc, r, baseLon, baseLat, scaleX,
-            scaleY, scale, version, acc, showMinorRoadNames,
-            roadStyle: roadStyle, roadWidthScale: roadWidthScale,
-            roadWidthMm: roadWidthMm);
+        final cart = <List<double>>[
+          for (final p in r.pts)
+            [(p[1] - baseLon) * scaleX, (p[0] - baseLat) * scaleY],
+        ];
+        final simp =
+            _simplifyPath(cart, _roadTolM(r.grade) / unitsPerMeter);
+        if (simp.length < 2) continue;
+
+        final halfW = roadWidthMm != null
+            ? _mmOf(roadWidthMm, scale) / 2
+            : _roadHalfWidthM(r.grade, scale) * roadWidthScale;
+        final view = _RoadRenderPath(r, simp, halfW);
+        roadViews.add(view);
+        final key = '${r.grade.index}|${r.name.trim()}';
+        roadGroups.putIfAbsent(key, () => <_RoadRenderPath>[]).add(view);
+      }
+
+      for (final view in roadViews) {
+        final key = '${view.road.grade.index}|${view.road.name.trim()}';
+        final group = roadGroups[key] ?? <_RoadRenderPath>[view];
+        _appendRoadDualAndCenter(
+          c,
+          lc,
+          view.road,
+          view.pts,
+          view.halfWidth,
+          scale,
+          version,
+          acc,
+          showMinorRoadNames,
+          roadStyle: roadStyle,
+          peerViews: group,
+          selfIndex: group.indexOf(view),
+          unitsPerMeter: unitsPerMeter,
+        );
       }
     }
 
@@ -2693,6 +2846,7 @@ class DxfExporter {
     double scaleY,
     int scale,
     double widthScale,
+    double? roadWidthMm,
   ) {
     if (roads.isEmpty || rings.isEmpty) return rings;
 
@@ -2710,15 +2864,20 @@ class DxfExporter {
     cx /= n;
     cy /= n;
 
-    // 找最近的道路线段，取该处等级
+    // 找最近的、且确实存在加宽量的道路线段。
     var bestD2 = double.infinity;
-    var pushX = 0.0, pushY = 0.0;
+    var bestDelta = 0.0;
+    var bestHalfNow = 0.0;
+    var dirX = 0.0;
+    var dirY = 1.0;
 
     for (final r in roads) {
-      final halfNow = _roadHalfWidthM(r.grade, scale) * widthScale;
       final halfDef = _roadHalfWidthM(r.grade, scale);
+      final halfNow = roadWidthMm != null
+          ? _mmOf(roadWidthMm, scale) / 2
+          : halfDef * widthScale;
       final delta = halfNow - halfDef;
-      if (delta <= 1e-6) continue; // 该等级没加宽
+      if (delta <= 1e-6) continue; // 该道路没有相对默认宽度加宽。
 
       final pts = <List<double>>[
         for (final p in r.pts)
@@ -2737,28 +2896,42 @@ class DxfExporter {
         final d2 = ddx * ddx + ddy * ddy;
         if (d2 < bestD2) {
           bestD2 = d2;
-          // 方向：从路面点指向建筑质心（已归一化）
+          bestDelta = delta;
+          bestHalfNow = halfNow;
           final d = math.sqrt(d2);
           if (d > 1e-9) {
-            pushX = ddx / d * delta;
-            pushY = ddy / d * delta;
+            // 方向：从路面点指向建筑质心（已归一化）。
+            dirX = ddx / d;
+            dirY = ddy / d;
           } else {
-            // 质心正压在路面上：往上推（任意稳定方向）
-            pushX = 0;
-            pushY = delta;
+            // 质心正压在路面上：往上推（任意稳定方向）。
+            dirX = 0;
+            dirY = 1;
           }
         }
       }
     }
 
-    if (bestD2 == double.infinity) return rings;
-    // 建筑本来就离得够远（超过当前半宽 + 1mm）→ 不动
-    final bestD = math.sqrt(bestD2);
-    if (bestD > 1e-9 && bestD > 0) {
-      // 只在"建筑面积与路面重叠"时推：质心距离 < 当前半宽
-      // 这里取一个宽松判据：质心距离 < 3 倍加宽量就不推（避免整体漂移）
-      if (bestD > 60.0) return rings;
+    if (bestD2 == double.infinity || bestDelta <= 1e-9) return rings;
+
+    // 质心不能代表建筑边缘。沿“道路→建筑”的推开方向，取建筑轮廓上最靠近
+    // 道路的投影，得到近似净距；只有加宽后的路面半宽能碰到该边缘时才平移。
+    final centerDist = math.sqrt(bestD2);
+    var nearestProjection = double.infinity;
+    for (final ring in rings) {
+      for (final p in ring) {
+        final along = (p[0] - cx) * dirX + (p[1] - cy) * dirY;
+        if (along < nearestProjection) nearestProjection = along;
+      }
     }
+    if (nearestProjection == double.infinity) return rings;
+
+    const epsilon = 0.05; // 图纸单位，约 0.15m（1:3000），吸收浮点误差。
+    final edgeClearance = centerDist + nearestProjection;
+    if (edgeClearance > bestHalfNow + epsilon) return rings;
+
+    final pushX = dirX * bestDelta;
+    final pushY = dirY * bestDelta;
     if (pushX.abs() < 1e-9 && pushY.abs() < 1e-9) return rings;
 
     return [
@@ -2773,61 +2946,44 @@ class DxfExporter {
     _Ctx c,
     _Ctx lc,
     RoadPoly rp,
-    double baseLon,
-    double baseLat,
-    double scaleX,
-    double scaleY,
+    List<List<double>> simp,
+    double halfW,
     int scale,
     DxfVersion version,
     _Ext acc,
     bool showMinorRoadNames, {
     RoadStyle roadStyle = RoadStyle.hollow,
-    double roadWidthScale = 1.0,
-
-    /// **道路总宽度（纸面毫米）**。给了就用它，不再按等级推算。
-    ///
-    /// 用户口径："路的宽度可以自定义，道路的线宽永远是 0.000"。
-    /// 空心模式下两条边线各偏移本值的一半；线宽组码一律不写（=0.000）。
-    double? roadWidthMm,
+    List<_RoadRenderPath> peerViews = const [],
+    int selfIndex = -1,
+    double unitsPerMeter = 1.0,
   }) {
-    final cart = <List<double>>[
-      for (final p in rp.pts) [(p[1] - baseLon) * scaleX, (p[0] - baseLat) * scaleY]
-    ];
-    // 按等级分档简化（主干细容差保留形态，小路大容差瘦身，N4）。
-    //
-    // ⚠️ 容差是"米"，而 cart 已是"图纸单位"（v3.13 起 1 单位 = 比例/1000 米）。
-    // 不换算的话，1:3000 下容差会被放大 3 倍解读 —— 主干道会被削得过头。
-    final unitsPerMeter = scale / 1000.0;
-    final simp = _simplifyPath(cart, _roadTolM(rp.grade) / unitsPerMeter);
     if (simp.length < 2) return;
 
-    // 道路绘制（v3.30）。
-    //
-    // 用户口径："有的是双线，我只要单线" + "导出的道路太窄"。
-    //  · single      → 一条中心线，用 polyline 全局宽度表达路宽（实心路面）
-    //  · doubleLine  → 旧行为：左右两条描边线
-    // 路宽来源优先级：显式 roadWidthMm > 等级默认 × roadWidthScale
-    final halfW = roadWidthMm != null
-        ? _mmOf(roadWidthMm, scale) / 2
-        : _roadHalfWidthM(rp.grade, scale) * roadWidthScale;
     if (roadStyle == RoadStyle.solid) {
-      // 实心带：一条中心线 + 全局宽度
+      // 实心带：一条中心线 + 全局宽度。
       final w = halfW * 2;
       _appendPolyline(c, 'DaoLu', simp,
           width: w > 1e-6 ? w : 0, version: version);
     } else if (roadStyle == RoadStyle.hairline) {
-      // 细线：零宽度单线
+      // 细线：零宽度单线。
       _appendPolyline(c, 'DaoLu', simp, version: version);
     } else if (halfW > 1e-6) {
-      // 空心（默认）：左右两条平行边线，中间不填充
-      final left = _offsetPolyline(simp, halfW);
-      final right = _offsetPolyline(simp, -halfW);
-      if (left.length >= 2) {
-        _appendPolyline(c, 'DaoLuBian', left, version: version);
-      }
-      if (right.length >= 2) {
-        _appendPolyline(c, 'DaoLuBian', right, version: version);
-      }
+      // 空心（默认）：左右两条平行边线。
+      //
+      // OSM 中双向分离道路常由上下行两条独立中心线组成。若每条都画双侧边线，
+      // 中央分隔带两侧会出现四条近距线，转角处尤其杂乱。识别到同名、同等级、
+      // 近似平行的对向线后，只画各自外侧边线；未配对的路口/端头仍保留双侧。
+      final innerSides = _dualCarriagewaySides(
+        simp,
+        rp,
+        selfIndex,
+        peerViews,
+        unitsPerMeter,
+      );
+      _appendRoadEdgeRuns(
+          c, simp, halfW, 1, innerSides, version); // 左外侧/非分离段
+      _appendRoadEdgeRuns(
+          c, simp, -halfW, -1, innerSides, version); // 右外侧/非分离段
     }
 
     for (final p in simp) {
@@ -2846,6 +3002,118 @@ class DxfExporter {
     if (rp.name.isNotEmpty && (isMajor || showMinorRoadNames)) {
       _appendRoadName(lc, rp.name, simp, rp.grade, scale, halfW);
     }
+  }
+
+  /// 分段输出道路某一侧边线。
+  ///
+  /// [edgeSide] 为 `1` 表示左侧（偏移量为正），`-1` 表示右侧。
+  /// [innerSides] 中等于 [edgeSide] 的顶点表示该侧是双向分离道路的内侧，
+  /// 这些连续段不输出；状态切换处把分界点带入相邻段，避免边线在切换点缺到路口。
+  static void _appendRoadEdgeRuns(
+    _Ctx c,
+    List<List<double>> pts,
+    double offset,
+    int edgeSide,
+    List<int> innerSides,
+    DxfVersion version,
+  ) {
+    var run = <List<double>>[];
+
+    void flush() {
+      if (run.length >= 2) {
+        final edge = _offsetPolyline(run, offset);
+        if (edge.length >= 2) {
+          _appendPolyline(c, 'DaoLuBian', edge, version: version);
+        }
+      }
+      run = <List<double>>[];
+    }
+
+    for (var i = 0; i < pts.length; i++) {
+      final isInner = i < innerSides.length && innerSides[i] == edgeSide;
+      if (isInner) {
+        if (run.isNotEmpty) {
+          run.add(pts[i]);
+          flush();
+        }
+      } else {
+        run.add(pts[i]);
+      }
+    }
+    flush();
+  }
+
+  /// 识别每个顶点是否存在同名同等级的近似平行对向车行道。
+  ///
+  /// 返回值：`1` = 配对线在当前方向左侧（左侧边线为内侧），`-1` = 右侧，
+  /// `0` = 未识别为分离双向段。阈值按实地米数给出，避免随出图比例漂移。
+  static List<int> _dualCarriagewaySides(
+    List<List<double>> pts,
+    RoadPoly self,
+    int selfIndex,
+    List<_RoadRenderPath> peers,
+    double unitsPerMeter,
+  ) {
+    final result = List<int>.filled(pts.length, 0);
+    final name = self.name.trim();
+    if (name.isEmpty || peers.length < 2 || unitsPerMeter <= 0) return result;
+
+    // 中央分隔带/上下行间距常见约 1.2~35m；过小视为重复中心线，过大更可能是辅路。
+    final minSep = 1.2 / unitsPerMeter;
+    final maxSep = 35.0 / unitsPerMeter;
+    const parallelDot = 0.85; // 夹角约 32° 以内视为平行。
+
+    for (var i = 0; i < pts.length; i++) {
+      final p = pts[i];
+      final tangent = _vertexTangent(pts, i);
+      var bestLateral = maxSep;
+      var side = 0;
+
+      for (var j = 0; j < peers.length; j++) {
+        if (j == selfIndex) continue;
+        final other = peers[j].road;
+        if (other.grade != self.grade || other.name.trim() != name) continue;
+
+        final op = peers[j].pts;
+        for (var k = 1; k < op.length; k++) {
+          final a = op[k - 1];
+          final b = op[k];
+          final dx = b[0] - a[0];
+          final dy = b[1] - a[1];
+          final len2 = dx * dx + dy * dy;
+          if (len2 < 1e-12) continue;
+
+          final t =
+              ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2;
+          // 只接受投影落在该线段内部的配对，避免路口端头纵向错配。
+          if (t < 0 || t > 1) continue;
+
+          final qx = a[0] + dx * t;
+          final qy = a[1] + dy * t;
+          final segLen = math.sqrt(len2);
+          final nx = -dy / segLen;
+          final ny = dx / segLen;
+          final lateral = ((p[0] - qx) * nx + (p[1] - qy) * ny).abs();
+          if (lateral < minSep || lateral >= bestLateral) continue;
+
+          final ux = dx / segLen;
+          final uy = dy / segLen;
+          final dot = (tangent[0] * ux + tangent[1] * uy).abs();
+          if (dot < parallelDot) continue;
+
+          final leftX = -tangent[1];
+          final leftY = tangent[0];
+          final signedToPeer =
+              (qx - p[0]) * leftX + (qy - p[1]) * leftY;
+          if (signedToPeer.abs() < minSep * 0.5) continue;
+
+          bestLateral = lateral;
+          side = signedToPeer > 0 ? 1 : -1;
+        }
+      }
+      result[i] = side;
+    }
+    return result;
   }
 
   /// 路名注记：**置于道路中心线上（即双线描边之间）**，字号 clamp 进双线间隙，
@@ -2891,7 +3159,13 @@ class DxfExporter {
         // 旋转不倒立：>90 或 <-90 时 +180（沿用既有逻辑）
         var angle = math.atan2(dy, dx) * 180 / math.pi;
         if (angle > 90 || angle < -90) angle += 180;
-        _text(lc, 'DaoLu', px, py, h, name, angle: angle, styleName: 'SongTi');
+        // 只做水平居中；道路中心线是既有注记基线口径，不能再叠加通用文字的
+        // -0.35h 视觉补偿，否则组码 20 会偏离中心线并打破既有 DXF 几何契约。
+        _text(lc, 'DaoLu', px, py, h, name,
+            angle: angle,
+            styleName: 'SongTi',
+            centered: true,
+            vCenterExact: true);
         idx++;
       }
       walked += segLen;

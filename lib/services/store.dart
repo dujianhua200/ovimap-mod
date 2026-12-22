@@ -617,28 +617,79 @@ await robustWriteAsString(
 }
 
 
-/// 健壮写文件：目标文件可能属主异常（旧版本/文件管理器创建，root:644）
-/// 导致覆盖写 Permission denied。此时删除重建（目录可写即可）。
-Future<void> robustWriteAsString(File f, String content) async {
+int _robustWriteSeq = 0;
+
+/// 健壮写文件：先写同目录临时文件，再替换正式文件，避免写入中途退出/磁盘
+/// 异常把原有 JSON 截成半截。目标文件属主异常（旧版本/文件管理器创建）导致
+/// 原地覆盖 Permission denied 时，只要目录可写，也可通过“旧文件改名 + 新文件
+/// 改名”完成替换；只有替换链路失败时才退回旧的删除重建兜底。
+Future<void> _robustWrite(
+    File f, Future<void> Function(File target) write) async {
+  final tmp = File(
+      '${f.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}-${_robustWriteSeq++}');
+  final backup = File('${f.path}.bak');
+  var originalMoved = false;
+
   try {
-    await f.writeAsString(content, flush: true);
+    await write(tmp);
+
+    if (await f.exists()) {
+      try {
+        if (await backup.exists()) await backup.delete();
+      } catch (_) {
+        // 旧备份删不掉时，下面的改名/直写兜底仍可继续尝试。
+      }
+
+      try {
+        await f.rename(backup.path);
+        originalMoved = true;
+        await tmp.rename(f.path);
+        try {
+          await backup.delete();
+        } catch (_) {
+          // 备份清理失败不影响正式数据，下次写入会再尝试清理同名 .bak。
+        }
+        return;
+      } catch (_) {
+        // Windows 等平台上新文件改名失败时，尽量把刚挪走的旧文件恢复原位。
+        if (originalMoved && !await f.exists() && await backup.exists()) {
+          try {
+            await backup.rename(f.path);
+          } catch (_) {}
+        }
+        rethrow;
+      }
+    }
+
+    await tmp.rename(f.path);
   } catch (_) {
     try {
-      if (f.existsSync()) f.deleteSync();
+      if (await tmp.exists()) await tmp.delete();
     } catch (_) {}
-    await f.writeAsString(content, flush: true);
+
+    // 仅在原文件仍未被替换时保留旧兜底：删除可能无写权限的文件后重建。
+    // 若旧文件已经改名为 .bak，不能删除它，否则会把最后一份完整数据删掉。
+    if (!originalMoved && await f.exists()) {
+      try {
+        await f.delete();
+        await write(f);
+        return;
+      } catch (_) {
+        rethrow;
+      }
+    }
+    rethrow;
   }
 }
 
-Future<void> robustWriteBytes(File f, List<int> bytes) async {
-  try {
-    await f.writeAsBytes(bytes, flush: true);
-  } catch (_) {
-    try {
-      if (f.existsSync()) f.deleteSync();
-    } catch (_) {}
-    await f.writeAsBytes(bytes, flush: true);
-  }
+Future<void> robustWriteAsString(File f, String content) {
+  return _robustWrite(
+      f, (target) => target.writeAsString(content, flush: true));
+}
+
+Future<void> robustWriteBytes(File f, List<int> bytes) {
+  return _robustWrite(
+      f, (target) => target.writeAsBytes(bytes, flush: true));
 }
 
 /// 文件名清洗。

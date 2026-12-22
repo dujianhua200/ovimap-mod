@@ -273,13 +273,20 @@ void main() {
     final texts = _on(_entities(text), 'TEXT', 'DaoLu');
     expect(texts.length, 5, reason: '1000m 应标 5 处，实测 ${texts.length}');
 
-    final xs = texts.map((t) => double.parse(t.first('10')!)).toList()..sort();
-    final ys = texts.map((t) => double.parse(t.first('20')!)).toList();
+    final sortedTexts = [...texts]..sort((a, b) =>
+        double.parse(a.first('10')!).compareTo(double.parse(b.first('10')!)));
     // 均匀分布：第 i 处在弧长 1000*(2i-1)/(2*5) = 100,300,...,900
-    for (var i = 0; i < xs.length; i++) {
-      expect(xs[i], closeTo(100.0 + 200.0 * i, 0.01),
-          reason: '第 ${i + 1} 处应在弧长 ${100 + 200 * i}m，实测 ${xs[i]}');
-      expect(ys[i], closeTo(0, 1e-6), reason: '应落在中心线上');
+    for (var i = 0; i < sortedTexts.length; i++) {
+      final t = sortedTexts[i];
+      final x = double.parse(t.first('10')!);
+      final y = double.parse(t.first('20')!);
+      final h = double.parse(t.first('40')!);
+      expect(x, closeTo(100.0 + 200.0 * i, 0.01),
+          reason: '第 ${i + 1} 处应在弧长 ${100 + 200 * i}m，实测 $x');
+      // 水平居中；道路注记沿用既有中心线基线口径，20 组码不做额外垂直偏移。
+      expect(t.first('72'), '1', reason: '路名应水平居中');
+      expect(y, closeTo(0, 1e-6), reason: '路名基线应落在道路中心线上');
+      expect(h, greaterThan(0), reason: '路名字高应有效');
     }
     dir.deleteSync(recursive: true);
   }, timeout: const Timeout(Duration(minutes: 2)));
