@@ -267,6 +267,8 @@ void main() {
         showTitleBlock: false,
         showNorthArrow: false,
         roadStyle: RoadStyle.hollow,
+        // v3.53 锁定近重合边线/转角逻辑；宽中央分隔带简化由 v363 测试覆盖。
+        mergeDualCarriageways: false,
       );
       return parseEdges(latin1.decode(r.file.readAsBytesSync()));
     }

@@ -248,6 +248,9 @@ void main() {
         showTitleBlock: false,
         showNorthArrow: false,
         roadStyle: RoadStyle.hollow,
+        // 本用例锁定“中心线去重不得误并真双幅”；内侧边线简化由
+        // v363_dual_carriageway_edges_test.dart 单独验证。
+        mergeDualCarriageways: false,
       );
       final txt = latin1.decode(r.file.readAsBytesSync());
       // 解析 DaoLuBian 全部折线并量总长（口径同 v351）

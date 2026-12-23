@@ -492,6 +492,12 @@ class DxfExporter {
     /// 用户口径："路的宽度可以自定义，道路的线宽永远是 0.000"。
     /// 空心模式下两条边线各偏移本值的一半；线宽组码一律不写（=0.000）。
     double? roadWidthMm,
+
+    /// 合并上下行分离道路、主路+辅路等同一道路走廊的内侧边线。
+    ///
+    /// 默认开启：CAD 中只保留走廊最外侧路缘，避免宽中央分隔带在路口和
+    /// 弯道处形成一组密集平行线。关闭后保留每幅路自己的左右边线。
+    bool mergeDualCarriageways = true,
   }) async {
     final warnings = <String>[];
     final dir = await LabelStore.instance.exportDir();
@@ -754,6 +760,7 @@ class DxfExporter {
         roadStyle: roadStyle,
         roadWidthScale: roadWidthScale,
         roadWidthMm: roadWidthMm,
+        mergeDualCarriageways: mergeDualCarriageways,
       );
       if (ext != null) {
         if (ext[0] < extMinX) extMinX = ext[0];
@@ -2289,23 +2296,37 @@ class DxfExporter {
     ];
   }
 
-  /// **平行线束内侧边线抑制**。
+  /// **平行线束/分离式双向道路内侧边线抑制**。
   ///
-  /// 55555.dxf 实测：斜向主路+辅路+匝道 3 条中心线间距约
-  /// 6 图纸单位，各自双边线（边线对间距 3.0）形成等距线束，
-  /// 看着不像道路。判据：一条边线沿线多数采样点**两侧**都有
-  /// 距离 0.8~3.6 单位的平行边线（方向夹角 cos>0.94、投影覆盖
-  /// 采样点），即为线束内侧线，整条抑制；最外侧两条只有单侧
-  /// 邻居，保留成单幅道路。单条道路的两条边线互为单侧邻居，
-  /// 不受影响；真平行路间距大同样保留；双幅 trunk 内侧边线一侧邻居
-  /// 距 4.5（自身路宽），不在阈值内，不误抑制（v352/v353 锁）。
-  /// 阈值 3.6 = 实测线束间距 3.0 留 20% 错位余量。
+  /// 两类实测形态：
+  /// 1. 55555.dxf：主路+辅路+匝道形成密集等距线束，相邻边线约
+  ///    3 图纸单位。一条边线多数采样点两侧都有近距平行线时，按
+  ///    线束内侧线整条抑制，只留走廊最外侧边线。
+  /// 2. 城市主干道上下行分幅：中央分隔带较宽，内侧边线到对向内侧
+  ///    边线的距离可能大于普通线束阈值，但它朝外一侧仍有本幅路的
+  ///    外侧边线。此时按“中央间隔 + 一幅路宽”的四边线断面识别，
+  ///    抑制两条内侧线，避免 CAD 中出现一组组密集平行白线。
+  ///
+  /// 最外侧边线只有单侧邻居，始终保留；单条道路的两条边线也互为
+  /// 单侧邻居，不会被误删。中央间隔超过 30 实地米、或外侧间距超过
+  /// 当前路宽上限时不按分离式道路处理，避免把相距很远的两条独立街道
+  /// 强行并成一条路。
   static List<List<List<double>>> _suppressInnerParallelEdges(
-    List<List<List<double>>> edges,
-  ) {
+    List<List<List<double>>> edges, {
+    required double unitsPerMeter,
+    required double maxCarriagewayWidthU,
+    bool mergeSeparatedCarriageways = true,
+  }) {
     if (edges.length < 4) return edges;
-    const maxDist = 3.6;
+    const bundleMaxDist = 3.6;
     const minDist = 0.8;
+    const dividerMaxM = 30.0;
+    final dividerMaxDist = dividerMaxM / unitsPerMeter;
+    final widthMaxDist = maxCarriagewayWidthU + 0.8;
+    final queryRadius = math.max(
+      bundleMaxDist,
+      math.max(dividerMaxDist, widthMaxDist),
+    );
     const cell = 5.0;
     // 全部边线切 ≤8 单位小段登记网格：[ax,ay,bx,by,edgeIdx]
     final grid = <int, List<List<double>>>{};
@@ -2323,10 +2344,10 @@ class DxfExporter {
           final ax = a[0] + ex * t0, ay = a[1] + ey * t0;
           final bx = a[0] + ex * t1, by = a[1] + ey * t1;
           final seg = <double>[ax, ay, bx, by, ei.toDouble()];
-          final gx0 = ((math.min(ax, bx) - maxDist) / cell).floor();
-          final gx1 = ((math.max(ax, bx) + maxDist) / cell).floor();
-          final gy0 = ((math.min(ay, by) - maxDist) / cell).floor();
-          final gy1 = ((math.max(ay, by) + maxDist) / cell).floor();
+          final gx0 = ((math.min(ax, bx) - queryRadius) / cell).floor();
+          final gx1 = ((math.max(ax, bx) + queryRadius) / cell).floor();
+          final gy0 = ((math.min(ay, by) - queryRadius) / cell).floor();
+          final gy1 = ((math.max(ay, by) + queryRadius) / cell).floor();
           for (var gx = gx0; gx <= gx1; gx++) {
             for (var gy = gy0; gy <= gy1; gy++) {
               (grid[gkey(gx, gy)] ??= <List<double>>[]).add(seg);
@@ -2351,29 +2372,39 @@ class DxfExporter {
           final t = (si + 0.5) / n;
           final px = a[0] + ex * t, py = a[1] + ey * t;
           samples++;
-          var hasPos = false, hasNeg = false;
+          double? posDist, negDist;
           final list = grid[gkey((px / cell).floor(), (py / cell).floor())];
-          if (list == null) continue;
-          for (final sg in list) {
-            if (sg[4].toInt() == ei) continue;
-            final sx = sg[2] - sg[0], sy = sg[3] - sg[1];
-            final sl = math.sqrt(sx * sx + sy * sy);
-            if (sl < 1e-9) continue;
-            if ((ux * sx + uy * sy).abs() / sl < 0.94) continue;
-            // 采样点到邻段的投影须落在段内（重叠覆盖）
-            final proj = (px - sg[0]) * sx / sl + (py - sg[1]) * sy / sl;
-            if (proj < -1 || proj > sl + 1) continue;
-            final signed = (px - sg[0]) * (-uy) + (py - sg[1]) * ux;
-            // signed 为采样点相对邻段的侧向偏移（本段法向系）
-            if (signed.abs() < minDist || signed.abs() > maxDist) continue;
-            if (signed > 0) {
-              hasNeg = true;
-            } else {
-              hasPos = true;
+          if (list != null) {
+            for (final sg in list) {
+              if (sg[4].toInt() == ei) continue;
+              final sx = sg[2] - sg[0], sy = sg[3] - sg[1];
+              final sl = math.sqrt(sx * sx + sy * sy);
+              if (sl < 1e-9) continue;
+              if ((ux * sx + uy * sy).abs() / sl < 0.94) continue;
+              // 采样点到邻段的投影须落在段内（重叠覆盖）
+              final proj = (px - sg[0]) * sx / sl + (py - sg[1]) * sy / sl;
+              if (proj < -1 || proj > sl + 1) continue;
+              final signed = (px - sg[0]) * (-uy) + (py - sg[1]) * ux;
+              final dist = signed.abs();
+              // signed 为采样点相对邻段的侧向偏移（本段法向系）
+              if (dist < minDist || dist > queryRadius) continue;
+              if (signed > 0) {
+                if (negDist == null || dist < negDist) negDist = dist;
+              } else {
+                if (posDist == null || dist < posDist) posDist = dist;
+              }
             }
-            if (hasPos && hasNeg) break;
           }
-          if (hasPos && hasNeg) bothSides++;
+          if (posDist != null && negDist != null) {
+            final denseBundle = posDist <= bundleMaxDist &&
+                negDist <= bundleMaxDist;
+            final separatedDual = mergeSeparatedCarriageways &&
+                ((posDist <= dividerMaxDist &&
+                        negDist <= widthMaxDist) ||
+                    (negDist <= dividerMaxDist &&
+                        posDist <= widthMaxDist));
+            if (denseBundle || separatedDual) bothSides++;
+          }
         }
       }
       if (samples >= 3 && bothSides >= samples * 0.6) dropped.add(ei);
@@ -4291,6 +4322,9 @@ class DxfExporter {
     /// 用户口径："路的宽度可以自定义，道路的线宽永远是 0.000"。
     /// 空心模式下两条边线各偏移本值的一半；线宽组码一律不写（=0.000）。
     double? roadWidthMm,
+
+    /// 是否抑制上下行分离道路/主辅道路走廊的内侧边线。
+    bool mergeDualCarriageways = true,
   }) {
     final acc = _Ext(double.infinity, double.infinity, -double.infinity,
         -double.infinity);
@@ -4438,8 +4472,16 @@ class DxfExporter {
             buildingClip: buildingClip, edgeSink: edgeSink);
       }
       if (edgeSink != null) {
+        final edgeUnitsPerMeter = scale / 1000.0;
+        final maxCarriagewayWidthU =
+            (roadWidthMm ?? 4.5 * roadWidthScale).clamp(0.8, 24.0);
         var edges = _dedupeEdgeLines(edgeSink);
-        edges = _suppressInnerParallelEdges(edges);
+        edges = _suppressInnerParallelEdges(
+          edges,
+          unitsPerMeter: edgeUnitsPerMeter,
+          maxCarriagewayWidthU: maxCarriagewayWidthU,
+          mergeSeparatedCarriageways: mergeDualCarriageways,
+        );
         edges = _closeEdgeCorners(edges, buildingClip);
         for (final e in edges) {
           _appendPolyline(c, 'DaoLuBian', e, version: version);
