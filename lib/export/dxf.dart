@@ -1712,12 +1712,14 @@ class DxfExporter {
       for (final c in cands) {
         final band = trim.bands[c[0]];
         if (band.idx == selfIdx) continue;
-        // v3.51：胶囊半径取 1.02·halfW（旧 0.95）。十字路口四角处，
-        // 两条边线的交叉点恰在 (±halfW, ±halfW)：0.95 时该点在两条
-        // 胶囊之外，谁都不剪，边线在角上互相穿过去（4444.dxf 实测
-        // 271 对近垂直交叉，合成十字路口正好 4 对）。1.02 把交叉点
-        // 收进胶囊，边线停在对方边线内侧 2% 处，肉眼无缝。
-        final r = band.halfW * 1.02;
+        // 胶囊半径取恰好 halfW（v3.51 的 1.02 改回 1.0）：路口转角
+        // 是两条边线直线的交点，该点到两条中心线的距离恰为各自
+        // halfW，半径取 1.0 时两条边线都恰好停在交点上、严丝合缝
+        // 汇合（并集轮廓）。旧 0.95 时交点在两条胶囊之外、边线在
+        // 角上互相穿过去；1.02 时边线停在交点内侧 2% 处，转角留
+        // 微缺口+过冲台阶，放大看不连续。浮点误差由转角封口的
+        // 微距吸附兜底。
+        final r = band.halfW;
         if (r <= 1e-9) continue;
         final q0 = band.pts[c[1]], q1 = band.pts[c[1] + 1];
         // v3.42：**近乎同向的道路不当路口剪**。
@@ -2517,8 +2519,10 @@ class DxfExporter {
             math.min(sg[1], sg[3]) > end[1] + maxExt) {
           continue;
         }
-        // 端点已贴在异边线上（已接上）→ 不动，免得穿过路口去够远边
-        if (dist2ToSeg(end, sg) < 0.0025) return null;
+        // 端点已贴在异边线上（已接上）→ 不动，免得穿过路口去够远边。
+        // 阈值只留浮点量级（0.02）：0.02~0.5 的微缺口改走下方
+        // 最近点吸附连上，不留转角小断口。
+        if (dist2ToSeg(end, sg) < 0.0004) return null;
         final ex = sg[2] - sg[0], ey = sg[3] - sg[1];
         final el = math.sqrt(ex * ex + ey * ey);
         // —— 最近点候选（错位兜底）——
@@ -2530,7 +2534,7 @@ class DxfExporter {
           final qx = sg[0] + ex * sNear, qy = sg[1] + ey * sNear;
           final vx2 = qx - end[0], vy2 = qy - end[1];
           final d = math.sqrt(vx2 * vx2 + vy2 * vy2);
-          if (d > 0.05 && d <= maxExt && d < nearD) {
+          if (d > 0.02 && d <= maxExt && d < nearD) {
             // 方向须大致朝前（不回头连身后的线）；
             // 与异边线近乎平行且投影落在段中部 = 并行邻路，
             // 横连过去是错的，只许连其端部（沿路缺口/转角）。
@@ -2554,9 +2558,14 @@ class DxfExporter {
           bestPt = [end[0] + ux * t, end[1] + uy * t];
         }
       }
-      // 射线交点优先（沿自身方向直延，转角最规整）；
+      // 微距（≤0.5）内有异边线最近点时优先吸附它：斜交路口
+      // 边线端点常与转角只差几厘米，沿自身射线却可能从转角
+      // 旁擦过、直穿路口内部连到对边（合成 45° 斜交实测）。
+      // 其余情况射线交点优先（沿自身方向直延，转角最规整），
       // 落空才用最近点斜接（错位封口）。
-      final pt = bestPt ?? nearPt;
+      final pt = (nearPt != null && nearD <= 0.5)
+          ? nearPt
+          : (bestPt ?? nearPt);
       if (pt == null) return null;
       if (extBlocked(end, pt)) return null;
       return pt;
@@ -2581,6 +2590,167 @@ class DxfExporter {
         ?extE,
       ]);
     }
+    return out;
+  }
+
+  /// **路口轮廓连链 + 转角倒圆**。
+  ///
+  /// 裁剪/封口后的边线在路口转角处是几条端点相接的独立折线，
+  /// 转角是生硬尖角，与手绘道路轮廓（并集边界、转角自然衔接）
+  /// 差一截。这里把端点相接（≤0.06 单位）的边线连成连续轮廓
+  /// 链，再对链上转角做小圆弧倒角（二次贝塞尔采样，修剪量
+  /// ≤1.1 单位）：T/十字/斜交路口的四个转角和道路弯折处都
+  /// 圆顺过渡。急性内角（转向 >135°，如 Y 形路口内侧尖角）
+  /// 保持尖角——那是并集轮廓的真实形态，倒圆反而造假。
+  /// 度数 ≠2 的接点（丁字中点、真断头贴线）不连链、不动。
+  static List<List<List<double>>> _joinAndFilletEdges(
+    List<List<List<double>>> edges,
+  ) {
+    if (edges.length < 2) return edges;
+    const joinTol = 0.06;
+
+    final work = edges;
+    int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
+
+    // —— 1) 端点聚类（≤joinTol 视为同一接点）——
+    final parent = List<int>.generate(work.length * 2, (i) => i);
+    int find(int x) {
+      while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    }
+
+    List<double> endPt(int id) =>
+        id.isEven ? work[id ~/ 2].first : work[id ~/ 2].last;
+    final endGrid = <int, List<int>>{};
+    const ecell = 0.5;
+    for (var id = 0; id < work.length * 2; id++) {
+      final p = endPt(id);
+      final gx = (p[0] / ecell).floor(), gy = (p[1] / ecell).floor();
+      for (var ox = -1; ox <= 1; ox++) {
+        for (var oy = -1; oy <= 1; oy++) {
+          final list = endGrid[gkey(gx + ox, gy + oy)];
+          if (list == null) continue;
+          for (final other in list) {
+            if (other ~/ 2 == id ~/ 2) continue;
+            final q = endPt(other);
+            final dx = p[0] - q[0], dy = p[1] - q[1];
+            if (dx * dx + dy * dy <= joinTol * joinTol) {
+              final ra = find(id), rb = find(other);
+              if (ra != rb) parent[ra] = rb;
+            }
+          }
+        }
+      }
+      (endGrid[gkey(gx, gy)] ??= []).add(id);
+    }
+    final degree = <int, int>{};
+    for (var id = 0; id < work.length * 2; id++) {
+      final r = find(id);
+      degree[r] = (degree[r] ?? 0) + 1;
+    }
+    // 接点 → 相连的端点 id 列表
+    final nodeEnds = <int, List<int>>{};
+    for (var id = 0; id < work.length * 2; id++) {
+      (nodeEnds[find(id)] ??= []).add(id);
+    }
+
+    // —— 2) 沿度数 2 接点连链 ——
+    final used = List<bool>.filled(work.length, false);
+    final chains = <List<List<double>>>[];
+
+    List<List<double>> oriented(int edgeIdx, bool forward) {
+      final e = work[edgeIdx];
+      return forward ? e : e.reversed.toList();
+    }
+
+    void walk(int startEdge, bool startForward) {
+      final chain = <List<double>>[...oriented(startEdge, startForward)];
+      used[startEdge] = true;
+      var curEndId = startForward ? startEdge * 2 + 1 : startEdge * 2;
+      while (true) {
+        final node = find(curEndId);
+        if ((degree[node] ?? 0) != 2) break;
+        final others = nodeEnds[node]!
+            .where((id) => id != curEndId && !used[id ~/ 2])
+            .toList();
+        if (others.isEmpty) break;
+        final nextId = others.first;
+        final nextEdge = nextId ~/ 2;
+        final forward = nextId.isEven;
+        final pts = oriented(nextEdge, forward);
+        // 跳过与链尾几乎重合的首点
+        var skip = 0;
+        final tail = chain.last;
+        if ((pts.first[0] - tail[0]).abs() <= joinTol &&
+            (pts.first[1] - tail[1]).abs() <= joinTol) {
+          skip = 1;
+        }
+        chain.addAll(pts.skip(skip));
+        used[nextEdge] = true;
+        curEndId = forward ? nextEdge * 2 + 1 : nextEdge * 2;
+        if (nextEdge == startEdge) break;
+      }
+      chains.add(chain);
+    }
+
+    // 先从非度数2接点出发（链的真端点），再处理纯环
+    for (var i = 0; i < work.length; i++) {
+      if (used[i]) continue;
+      final dStart = degree[find(i * 2)] ?? 0;
+      final dEnd = degree[find(i * 2 + 1)] ?? 0;
+      if (dStart != 2) {
+        walk(i, true);
+      } else if (dEnd != 2) {
+        walk(i, false);
+      }
+    }
+    for (var i = 0; i < work.length; i++) {
+      if (!used[i]) walk(i, true);
+    }
+
+    // —— 3) 转角倒圆 ——
+    return [for (final c in chains) _filletChain(c)];
+  }
+
+  /// 对折线内顶点做小圆弧倒角（二次贝塞尔，控制点=原顶点）。
+  /// 相邻段太短（<2.2）或转向太小/太急（<12° 或 >135°）不动。
+  static List<List<double>> _filletChain(List<List<double>> pts) {
+    if (pts.length < 3) return pts;
+    final out = <List<double>>[pts.first];
+    for (var i = 1; i < pts.length - 1; i++) {
+      final prev = pts[i - 1], v = pts[i], next = pts[i + 1];
+      final ax = v[0] - prev[0], ay = v[1] - prev[1];
+      final bx = next[0] - v[0], by = next[1] - v[1];
+      final la = math.sqrt(ax * ax + ay * ay);
+      final lb = math.sqrt(bx * bx + by * by);
+      if (la < 2.2 || lb < 2.2) {
+        out.add(v);
+        continue;
+      }
+      final cosv = (ax * bx + ay * by) / (la * lb);
+      // 转向角：cos>cos12° 近直行不动；cos<cos135° 急尖角保留
+      if (cosv > 0.978 || cosv < -0.707) {
+        out.add(v);
+        continue;
+      }
+      final trim = math.min(1.1, 0.4 * math.min(la, lb));
+      final p0 = [v[0] - ax / la * trim, v[1] - ay / la * trim];
+      final p2 = [v[0] + bx / lb * trim, v[1] + by / lb * trim];
+      out.add(p0);
+      for (var s = 1; s < 4; s++) {
+        final t = s / 4;
+        final mt = 1 - t;
+        out.add([
+          mt * mt * p0[0] + 2 * mt * t * v[0] + t * t * p2[0],
+          mt * mt * p0[1] + 2 * mt * t * v[1] + t * t * p2[1],
+        ]);
+      }
+      out.add(p2);
+    }
+    out.add(pts.last);
     return out;
   }
 
@@ -4441,6 +4611,7 @@ class DxfExporter {
         var edges = _dedupeEdgeLines(edgeSink);
         edges = _suppressInnerParallelEdges(edges);
         edges = _closeEdgeCorners(edges, buildingClip);
+        edges = _joinAndFilletEdges(edges);
         for (final e in edges) {
           _appendPolyline(c, 'DaoLuBian', e, version: version);
         }
