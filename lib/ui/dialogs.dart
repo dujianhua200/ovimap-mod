@@ -1499,7 +1499,6 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
   // 道路总宽度（纸面毫米）。用户口径："路的宽度可以自定义，
   // 道路的线宽永远是 0.000"。0 = 按等级默认。
   var roadWidthMm = prefs.getDouble('dxfRoadWidthMm') ?? 0.0;
-  var mergeDualRoads = prefs.getBool('dxfMergeDualRoads') ?? true;
 
   // —— 图框（用户 DXF，原样搬用，尺寸不变）——
   var useFrame = opt('dxfUseFrame', true);
@@ -1796,18 +1795,6 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
               padding: EdgeInsets.only(left: 4, bottom: 4),
               child: Text('路加宽后，贴近道路的建筑会自动向外让开相同距离',
                   style: TextStyle(color: kTextSub, fontSize: 11.5)),
-            ),
-          if (roadStyle == RoadStyle.hollow)
-            CheckboxListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: const Text('合并双向车道、主辅道路的内侧线',
-                  style: TextStyle(color: kTextMain, fontSize: 13)),
-              subtitle: const Text('只保留道路走廊外侧边线；关闭后保留上下行各自边线',
-                  style: TextStyle(color: kTextSub, fontSize: 11.5)),
-              value: mergeDualRoads,
-              activeColor: kAccent,
-              onChanged: (v) => setSt(() => mergeDualRoads = v ?? true),
             ),
           CheckboxListTile(
             dense: true,
@@ -2323,7 +2310,6 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
         prefs.setString('dxfRoadStyle', roadStyle.name);
         prefs.setDouble('dxfRoadWidthScale', roadWidthScale);
         prefs.setDouble('dxfRoadWidthMm', roadWidthMm);
-        prefs.setBool('dxfMergeDualRoads', mergeDualRoads);
         prefs.setInt('dxfLabelColor', labelColor);
         prefs.setInt('dxfDistColor', distColor);
         prefs.setInt('dxfRodColor', rodColor);
@@ -2407,7 +2393,6 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
             roadStyle: roadStyle,
             roadWidthScale: roadWidthScale,
             roadWidthMm: roadWidthMm > 0 ? roadWidthMm : null,
-            mergeDualCarriageways: mergeDualRoads,
           ).timeout(const Duration(seconds: 90),
               onTimeout: () => throw Exception(
                   '导出超时（90秒）：底图联网抓取太慢。可关掉「周边底图」再导出，或换个网络重试'));
