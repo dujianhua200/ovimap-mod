@@ -307,6 +307,21 @@ bool isJointLabel(MapLabel l) => l.type.name.contains('接头');
 /// 箱体类点（shape=box：分纤盒/分光器箱/交接箱/ONU 箱等）——端口表单适用。
 bool isBoxLabel(MapLabel l) => l.type.isBox;
 
+/// DXF 导出需带经纬度标注的设备：分线箱（分纤盒/分交箱）、光交（交接箱）、
+/// 接头盒。用户口径（2026-12-25）：有几个设备标几个，杆路不带；
+/// 分光器箱/ONU/机房/基站不在此列。预置符号按 typeId、图例库图块按图例名判。
+bool needsCoordLabel(MapLabel l) {
+  if (l.typeId == 'fiberbox' || l.typeId == 'crossbox') return true;
+  final n = l.type.name;
+  return n.contains('分线箱') ||
+      n.contains('分纤箱') ||
+      n.contains('分纤盒') ||
+      n.contains('分交箱') ||
+      n.contains('光交') ||
+      n.contains('交接箱') ||
+      n.contains('接头');
+}
+
 /// 该点是否参与连线（非文字、非独立个体；'none' 作为隐形连接点参与）。
 bool isLineMember(MapLabel l) =>
     l.typeId != 'text' && !l.type.isStandalone;

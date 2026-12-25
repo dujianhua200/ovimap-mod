@@ -928,6 +928,7 @@ class DxfExporter {
             _text(c, 'BiaoQian', x, y - offNoteM, noteFontM, l.note.trim(),
                 style: true);
           }
+          _appendCoordLabel(c, l, x, y, routeScale, noteFontM);
           continue;
         }
         // 箱体/人孔（box/oval）：**矩形框随文字自适应、文字在框内**——
@@ -963,6 +964,7 @@ class DxfExporter {
         final topoBox = hasTopo && (lt.role >= 1 && lt.role <= 4 || lt.role == 7);
         if (topoBox) {
           _appendHoleDots(c, x, y + 5.5, l); // 芯线/管孔占用可视化
+          _appendCoordLabel(c, l, x, y, routeScale, noteFontM);
           continue;
         }
         // 箱体/人孔文字已在框内（上方入框画法）；杆/引上文字在符号上方。
@@ -984,6 +986,7 @@ class DxfExporter {
           _text(c, 'BiaoQian', x, y - offPhotoM, noteFontM,
               '[${l.photoPaths.length}图]', style: true);
         }
+        _appendCoordLabel(c, l, x, y, routeScale, noteFontM);
       }
     }
 
@@ -1105,6 +1108,23 @@ class DxfExporter {
   }
 
   // ---- 实体输出辅助 ----
+
+  /// 设备经纬度标注（分线箱/光交/接头盒，用户 2026-12-25 口径）：
+  /// 符号下方两行，纬度在上、经度在下，6 位小数，WGS84 原始坐标
+  /// （MapLabel 一律 WGS-84 存储，不做 GCJ 偏移）。位置在备注/照片行
+  /// （下方 4~8mm）之下，避免遮挡符号、名称与既有注记。
+  static void _appendCoordLabel(_Ctx c, MapLabel l, double x, double y,
+      int routeScale, double noteFontM) {
+    if (!needsCoordLabel(l)) return;
+    final latHemi = l.lat >= 0 ? 'N' : 'S';
+    final lonHemi = l.lon >= 0 ? 'E' : 'W';
+    _text(c, 'BiaoQian', x, y - _mmOf(10.0, routeScale), noteFontM,
+        '$latHemi ${l.lat.abs().toStringAsFixed(6)}',
+        style: true);
+    _text(c, 'BiaoQian', x, y - _mmOf(12.2, routeScale), noteFontM,
+        '$lonHemi ${l.lon.abs().toStringAsFixed(6)}',
+        style: true);
+  }
 
   /// 通用单行文字。R12/R2000 共用。
   /// - [style] 时写 `7 SimSun`（既有业务文字，保持不变）；
