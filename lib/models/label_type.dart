@@ -83,6 +83,47 @@ class LabelType {
   /// 图例库符号（由 [installCatalog] 填充；未装资源时为空）。
   static List<LabelType> _fromCatalog = const [];
 
+  /// 用户导入的符号（由 SymbolLibraryStore 从数据目录装入）。
+  static List<LabelType> _imported = const [];
+
+  /// 用户批量删除（隐藏）的符号 id 集。删除只是符号库不显示/不可新选，
+  /// 已有标记经 [fromId] 照常渲染、导出。持久化在 SymbolLibraryStore。
+  static Set<String> _hidden = const {};
+
+  /// 功能符号不可删除（轨迹/无标签/文字/区域是功能入口，不是可选符号）。
+  static const Set<String> protectedIds = {'track', 'none', 'text', 'area'};
+
+  static Set<String> get hiddenIds => Set.unmodifiable(_hidden);
+  static bool isHidden(String id) => _hidden.contains(id);
+  static List<LabelType> get importedTypes => List.unmodifiable(_imported);
+
+  /// 设置隐藏集（受保护 id 自动剔除）。
+  static void setHiddenIds(Set<String> ids) {
+    _hidden = ids.difference(protectedIds);
+  }
+
+  /// 装入用户导入符号（同 id 覆盖旧导入；与预置/图例库撞 id 的跳过，
+  /// 导入侧已做改名，这里是最后防线）。
+  static int installImported(List<SymbolDef> defs) {
+    final taken = {for (final t in builtin) t.id, for (final t in _fromCatalog) t.id};
+    final byId = {for (final t in _imported) t.id: t};
+    var n = 0;
+    for (final d in defs) {
+      if (taken.contains(d.blockId)) continue;
+      byId[d.blockId] = LabelType(d.blockId, d.name, _glyphOf(d), _colorOf(d),
+          'block', _roleOf(d), block: d.block, group: d.group.isEmpty ? '导入' : d.group);
+      n++;
+    }
+    _imported = byId.values.toList();
+    return n;
+  }
+
+  /// 测试专用：清空导入与隐藏状态。
+  static void resetUserSymbolsForTest() {
+    _imported = const [];
+    _hidden = const {};
+  }
+
   /// 已装好的图例目录（符号库 UI 用它画真几何、分栏）。
   static SymbolCatalog? catalog;
 
@@ -91,7 +132,7 @@ class LabelType {
   /// 返回新增符号数。同名 id 已被预置符号占用时跳过（不覆盖既有语义）。
   static int installCatalog(SymbolCatalog cat) {
     catalog = cat;
-    final taken = {for (final t in builtin) t.id};
+    final taken = {for (final t in builtin) t.id, for (final t in _imported) t.id};
     final out = <LabelType>[];
     for (final s in cat.symbols) {
       if (taken.contains(s.blockId)) continue;
@@ -145,8 +186,14 @@ class LabelType {
     return 0;
   }
 
-  /// 底部可放置符号条（横向可滚动，对齐图例）：预置 + 图例库。
-  static List<LabelType> get all => [...builtin, ..._fromCatalog];
+  /// 全部符号（含被用户删除隐藏的）：已有标记渲染/导出用。
+  static List<LabelType> get allIncludingHidden =>
+      [...builtin, ..._fromCatalog, ..._imported];
+
+  /// 符号库可见符号（预置 + 图例库 + 导入，扣除用户批量删除的）。
+  /// 双端符号选择 UI 一律用这个；已有标记走 [fromId] 不受影响。
+  static List<LabelType> get all =>
+      allIncludingHidden.where((t) => !_hidden.contains(t.id)).toList();
 
   bool get isOval => shape == 'oval';
   bool get isBox => shape == 'box';
@@ -176,7 +223,8 @@ class LabelType {
       (isBlock && const ['交接箱', '分纤箱', '机房', '基站', '分光'].any(name.contains));
 
   static LabelType fromId(String? id) {
-    for (final t in all) {
+    // 含隐藏符号：被删符号的已有标记必须照常渲染、导出真几何。
+    for (final t in allIncludingHidden) {
       if (t.id == id) return t;
     }
     if (area.id == id) return area;

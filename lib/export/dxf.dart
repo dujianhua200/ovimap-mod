@@ -3236,7 +3236,7 @@ class DxfExporter {
     }
     if (used.isEmpty) return;
     // 按 LabelType.all 的顺序输出，保持图例口径一致
-    final ordered = LabelType.all.where((t) => used.contains(t.id)).toList();
+    final ordered = LabelType.allIncludingHidden.where((t) => used.contains(t.id)).toList();
     const m = 10.0;
     var y = minY - m + 4;
     final lx = minX - m + 4;

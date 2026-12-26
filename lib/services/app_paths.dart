@@ -135,6 +135,9 @@ class AppPaths {
   /// `labels/export/`：导出中间产物目录。
   static Future<Directory> exportDir() => _sub('labels/export');
 
+  /// `symbols/`：用户导入符号的持久化目录（imported_symbols.json）。
+  static Future<Directory> symbolsDir() => _sub('symbols');
+
   /// 现场取证照片目录。
   ///
   /// **为不动 Android 现状**：Android 仍落在「应用文档目录」下的 `photos/`

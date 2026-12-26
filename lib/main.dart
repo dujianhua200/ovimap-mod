@@ -10,6 +10,7 @@ import 'export/overpass.dart';
 import 'services/platform_caps.dart';
 import 'state/app_state.dart';
 import 'symbols/symbol_catalog.dart';
+import 'symbols/symbol_library_store.dart';
 import 'sync/sync_controller.dart';
 import 'ui/desktop/workspace_page.dart';
 import 'ui/home_page.dart';
@@ -60,6 +61,8 @@ Future<void> _bootstrapSymbolCatalog() async {
   try {
     final cat = await SymbolCatalog.ensureLoaded();
     LabelType.installCatalog(cat);
+    // 用户层：批量删除的隐藏集 + 导入符号（重启保留）。
+    await SymbolLibraryStore.loadAll();
   } catch (_) {
     // 静默回退：预置符号始终可用。
   }

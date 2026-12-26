@@ -273,7 +273,7 @@ class _RightPanelState extends State<RightPanel> {
         const SizedBox(height: TokSp.s),
         // 符号样式替换（用户需求：属性里可替换符号样式；草稿/收藏点通用）。
         DropdownButtonFormField<String>(
-          value: LabelType.all.any((t) => t.id == l.typeId) ? l.typeId : null,
+          value: LabelType.allIncludingHidden.any((t) => t.id == l.typeId) ? l.typeId : null,
           dropdownColor: TokC.panelSolid,
           isExpanded: true,
           isDense: true,
@@ -282,7 +282,9 @@ class _RightPanelState extends State<RightPanel> {
           items: [
             // 内置符号：符号字 + 名称；图例库符号：名称 + 块编号
             // （用户是按「新建水泥杆」选，核对时要能对到 gl001）。
-            for (final t in LabelType.all)
+            // 可见符号 + 当前标记的符号（即使已被批量删除，也要能显示/保留）。
+            for (final t in LabelType.allIncludingHidden
+                .where((t) => !LabelType.isHidden(t.id) || t.id == l.typeId))
               DropdownMenuItem(
                 value: t.id,
                 child: Text(t.isBlock

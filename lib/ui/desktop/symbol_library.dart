@@ -6,6 +6,7 @@ import '../../models/label_type.dart';
 import '../../state/app_state.dart';
 import '../../symbols/dxf_block_parser.dart';
 import '../dialogs.dart';
+import '../symbol_manage.dart';
 import '../../ui/design_tokens.dart';
 
 /// 符号库选择器（桌面壳）。
@@ -334,6 +335,10 @@ Future<void> showSymbolLibrary(BuildContext context, AppState st) async {
       ),
     ),
     actions: [
+      darkTextBtn('管理（批量删除/导入）…', () async {
+        Navigator.pop(context);
+        await showSymbolManage(context, st);
+      }),
       darkTextBtn('关闭', () => Navigator.pop(context), color: kTextSub),
     ],
   );

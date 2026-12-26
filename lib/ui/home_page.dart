@@ -25,6 +25,7 @@ import 'map/map_canvas.dart';
 import 'loc_share_dialog.dart';
 import 'route_tools.dart';
 import 'settings_menu.dart';
+import 'symbol_manage.dart';
 import 'tools_menu.dart';
 import 'design_tokens.dart';
 
@@ -768,6 +769,22 @@ class _HomePageState extends State<HomePage> {
                               fontSize: t.isBlock ? 11 : 12)),
                     ),
                   ),
+                // 符号库管理：批量删除不需要的、导入自己的符号。
+                GestureDetector(
+                  onTap: () => showSymbolManage(context, st),
+                  child: Container(
+                    width: 62,
+                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: kAccent),
+                    ),
+                    child: const Text('管理…',
+                        style: TextStyle(color: kTextMain, fontSize: 12)),
+                  ),
+                ),
               ],
             ),
           ),
