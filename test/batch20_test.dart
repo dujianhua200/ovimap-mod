@@ -227,7 +227,7 @@ void main() {
       expect(report.hasVector, isTrue);
       final lines = report.statusLines();
       expect(lines, hasLength(3));
-      expect(lines[0], '道路 128 项');
+      expect(lines[0], '道路 128 项（来源：网络）');
       expect(lines[1], contains('建筑 未获取'));
       expect(lines[1], contains('所有端点均失败'));
       expect(lines[2], contains('缓存'));

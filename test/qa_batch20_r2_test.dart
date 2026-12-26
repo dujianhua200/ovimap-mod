@@ -307,7 +307,7 @@ void main() {
       expect(d.roads.length, 2);
       expect(d.buildings, isNotEmpty);
       expect(d.report.anyEmptyAnswer, isFalse);
-      expect(d.report.statusLines().first, '道路 2 项');
+      expect(d.report.statusLines().first, contains('道路 2 项'));
     }, timeout: const Timeout(Duration(seconds: 60)));
   });
 

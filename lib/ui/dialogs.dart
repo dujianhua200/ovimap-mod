@@ -1450,10 +1450,10 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
       : DxfVersion.r12;
   var layerRoads = opt('dxfLayerRoads', true);
   var layerBldOutline = opt('dxfLayerBldOutline', true);
-  // 建筑轮廓图源（v3.50）：自动合并（默认）/ 只用网络 / 只用内置
+  // 建筑轮廓图源（v3.50）：自动·网络优先（默认）/ 只用网络 / 只用内置
   var buildingSource =
       BuildingSource.fromName(prefs.getString('dxfBuildingSource'));
-  // 道路图源（v3.53）：自动合并（默认）/ 只用网络 / 只用内置
+  // 道路图源（v3.53）：自动·网络优先（默认）/ 只用网络 / 只用内置
   var roadSource = RoadSource.fromName(prefs.getString('dxfRoadSource'));
   var layerBldFill = opt('dxfLayerBldFill', false); // 建筑填充默认关
   var minorRoadNames = opt('dxfMinorRoadNames', false); // 小路也标路名默认关
@@ -2020,7 +2020,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                     spacing: 8,
                     children: [
                       ChoiceChip(
-                        label: const Text('自动合并（推荐）',
+                        label: const Text('自动（网络优先，推荐）',
                             style: TextStyle(fontSize: 12)),
                         selected: roadSource == RoadSource.auto,
                         onSelected: (_) =>
@@ -2051,7 +2051,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                   child: Text(
                       switch (roadSource) {
                         RoadSource.auto =>
-                          '网络道路优先，内置道路去重后补空白处（小路最全）',
+                          '联网道路够用只用网络（不叠双源）；村道等联网稀疏、内置独有小路多时才合并补白',
                         RoadSource.networkOnly =>
                           '只画联网抓到的道路，与建筑精细轮廓同源；覆盖低的区域小路会少',
                         RoadSource.bundledOnly =>
@@ -2080,7 +2080,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                     spacing: 8,
                     children: [
                       ChoiceChip(
-                        label: const Text('自动合并（推荐）',
+                        label: const Text('自动（网络优先，推荐）',
                             style: TextStyle(fontSize: 12)),
                         selected: buildingSource == BuildingSource.auto,
                         onSelected: (_) =>
@@ -2111,7 +2111,7 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
                   child: Text(
                       switch (buildingSource) {
                         BuildingSource.auto =>
-                          '网络精细轮廓优先，内置粗矩形只补空白处（已去重）',
+                          '联网建筑≥5栋只用网络精细轮廓，不叠内置旧粗矩形；联网为空/稀疏才用内置兜底',
                         BuildingSource.networkOnly =>
                           '只画联网抓到的精细轮廓，与道路同源；覆盖低的区域建筑会少',
                         BuildingSource.bundledOnly =>

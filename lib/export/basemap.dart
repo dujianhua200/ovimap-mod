@@ -25,13 +25,15 @@ enum FetchState { ok, cached, failed }
 ///
 /// 底图建筑有两个来源，精度与覆盖完全不同，混在一起就是密集区
 /// "两套轮廓叠着画"的根源。让用户自己选：
-///  · [auto]        自动合并：网络精细轮廓优先，内置粗矩形只补白
-///                  （去重 + 邻域抑制 + 密集格抑制，默认，旧行为）；
+///  · [auto]        自动（网络优先，默认）：联网建筑 ≥5 栋就只用
+///                  网络，绝不并入内置旧粗矩形（双源叠加、旧民房
+///                  小方块压新社区的根源）；联网 <5 栋（为空/失败/
+///                  稀疏）才用内置兜底补白（去重 + 抑制 + 过滤）；
 ///  · [networkOnly] 只用网络（Overpass/OSM 精细轮廓）：图面最干净、
 ///                  与道路同源不打架，但 OSM 建筑覆盖低的区域会稀疏；
 ///  · [bundledOnly] 只用内置离线包（粗矩形）：覆盖最全、无网可用，
 ///                  但轮廓是 AI 提取的矩形，精度低一档。
-/// 只影响建筑，道路/地名仍按自动合并走。内置不可用（超出覆盖
+/// 只影响建筑，道路/地名各按其自动口径走。内置不可用（超出覆盖
 /// 范围或资源缺失）时 [bundledOnly] 回落网络，避免整图无建筑。
 enum BuildingSource {
   auto,
@@ -50,10 +52,13 @@ enum BuildingSource {
 /// 道路图源三档开关（v3.53，照 [BuildingSource] 镜像）。
 ///
 /// 道路同样是双源：联网 OSM 与内置离线包（高德矢量瓦片）。两源
-/// 同一条路中心线可偏数米到十几米，自动合并靠去重兜底，但短段/
+/// 同一条路中心线可偏数米到十几米，旧自动合并靠去重兜底，但短段/
 /// 碎片仍会漏网（98989/7777.dxf 实测）。让用户自己选：
-///  · [auto]        自动合并：网络优先，内置经端点判据 + 全段
-///                  重叠率两级去重后补白（默认，旧行为）；
+///  · [auto]        自动（网络优先，默认）：先按端点判据 + 全段
+///                  重叠率去重评估内置的独有贡献——去重后新增长度
+///                  占合并总长 ≤10% 说明内置基本是双源重复（错位
+///                  线束根源），只用网络；独有占比 >10%（村道等
+///                  联网稀疏区）才合并补白；
 ///  · [networkOnly] 只用网络（Overpass/OSM）：图面最干净、与建筑
 ///                  精细轮廓同源，但 OSM 覆盖低的区域小路会少；
 ///  · [bundledOnly] 只用内置离线包：覆盖最全、无网可用，但精度
@@ -136,6 +141,24 @@ class DatasetReport {
     this.count = 0,
     this.emptyAnswer = false,
   });
+
+  /// 实际使用图源的中文名（导出对话框「底图抓取结果」展示用）：
+  /// 网络 / 网络缓存 / 内置离线 / 网络+内置合并，让用户看清这次
+  /// 到底画的是哪个源，不再猜双源叠加。未知/空返回空串。
+  String get sourceLabel {
+    final s = source;
+    if (s.isEmpty) return '';
+    if (s.contains('合并')) return s;
+    if (s == '内置') return '内置离线';
+    if (s.contains('+内置')) {
+      return s.contains('cache') ? '网络缓存+内置合并' : '网络+内置合并';
+    }
+    if (s.contains('cache')) return '网络缓存';
+    if (s.contains('+amap')) return '网络+高德地名';
+    if (s.contains('+tdt')) return '网络+天地图地名';
+    if (s.contains('overpass')) return '网络';
+    return s;
+  }
 }
 
 /// 底图抓取三态汇总 + 中文可操作指引。
@@ -218,7 +241,12 @@ class BasemapFetchReport {
         : r.error!;
     switch (r.state) {
       case FetchState.ok:
-        if (r.count > 0) return '$label ${r.count} 项';
+        if (r.count > 0) {
+          final src = r.sourceLabel;
+          return src.isEmpty
+              ? '$label ${r.count} 项'
+              : '$label ${r.count} 项（来源：$src）';
+        }
         // P1 语义修正：count=0 必须区分"范围没数据"与"数据源返回空（疑似镜像故障）"
         return r.emptyAnswer
             ? '$label 0 项（数据源返回空，疑似底图镜像故障，请点「重试抓取」）'
@@ -1275,14 +1303,39 @@ class BasemapFetcher {
     return merged;
   }
 
+  /// 建筑 auto 网络优先门槛：联网建筑达到此数即只用网络，
+  /// 不并入内置旧粗矩形；低于此数视为联网为空/失败/稀疏，
+  /// 才用内置兜底。5 栋是"该区域 OSM 建筑已被描过"的最低
+  /// 证据——社区/村庄只要描过，远不止 5 栋；没描过则接近 0。
+  static const int autoBuildingNetworkMin = 5;
+
+  /// 道路 auto 合并门槛：去重后内置新增长度占合并总长比例
+  /// 超过此值才真正合并（村道独有贡献大）；不超过说明内置
+  /// 基本与网络重复，只用网络避免双源错位线束。
+  static const double autoRoadBundledUniqueMinRatio = 0.10;
+
+  /// 道路折线总长（米，局部平面近似）。
+  static double _roadLengthM(RoadPoly r, double cosLat) {
+    var total = 0.0;
+    for (var k = 1; k < r.pts.length; k++) {
+      final dy = (r.pts[k][0] - r.pts[k - 1][0]) * 110540.0;
+      final dx = (r.pts[k][1] - r.pts[k - 1][1]) * 111320.0 * cosLat;
+      total += math.sqrt(dx * dx + dy * dy);
+    }
+    return total;
+  }
+
   /// 按 [RoadSource] 合并网络道路与内置道路（v3.53，照
   /// [mergeBundledBuildingsFor] 镜像）。
   ///
   ///  · [RoadSource.networkOnly]：原样返回 [network]；
   ///  · [RoadSource.bundledOnly]：只留内置（内部自去重）；
   ///    内置为空（或去重后为空）时回落 [network]，避免整图无路；
-  ///  · [RoadSource.auto]：网络优先，内置经端点判据 + 全段
-  ///    重叠率两级去重后补白（v3.39~v3.52 既有管线）。
+  ///  · [RoadSource.auto]：网络优先。先跑既有去重管线评估内置
+  ///    独有贡献：新增长度占比 ≤[autoRoadBundledUniqueMinRatio]
+  ///    时原样返回 [network]（内置基本是双源重复，合并只会带来
+  ///    错位线束/碎片）；占比更高（村道联网稀疏）才合并补白。
+  ///    网络为空时恒合并（内置兜底）。
   /// 合并路径（auto / bundledOnly）末尾保留 [extendRoadEndsFor]
   /// 端点延伸接路（v3.52）：去重删掉的路上挂着的支路端点会
   /// 悬空，合并后把够得着的端点延长接上。
@@ -1302,7 +1355,27 @@ class BasemapFetcher {
         return extendRoadEndsFor(kept);
       case RoadSource.auto:
         if (bundled.isEmpty) return network;
-        return extendRoadEndsFor(_mergeRoadsInto(network, bundled, cosLat));
+        final merged = _mergeRoadsInto(network, bundled, cosLat);
+        if (network.isNotEmpty && merged.length > network.length) {
+          // _mergeRoadsInto 以 network 为前缀，尾部即内置独有新增。
+          var netLen = 0.0, addedLen = 0.0;
+          for (var i = 0; i < merged.length; i++) {
+            final len = _roadLengthM(merged[i], cosLat);
+            if (i < network.length) {
+              netLen += len;
+            } else {
+              addedLen += len;
+            }
+          }
+          final total = netLen + addedLen;
+          if (total > 0 &&
+              addedLen / total <= autoRoadBundledUniqueMinRatio) {
+            return network;
+          }
+        } else if (network.isNotEmpty) {
+          return network; // 内置全部被去重，无独有贡献
+        }
+        return extendRoadEndsFor(merged);
     }
   }
 
@@ -1311,8 +1384,10 @@ class BasemapFetcher {
   ///  · [BuildingSource.networkOnly]：原样返回 [network]；
   ///  · [BuildingSource.bundledOnly]：只留内置（内部去重 + 过滤）；
   ///    内置为空时回落 [network]，避免整图无建筑；
-  ///  · [BuildingSource.auto]：网络优先，内置经去重 → 邻域抑制 →
-  ///    密集格抑制 → 碎片/穿路过滤后补白（v3.45~v3.49 既有管线）。
+  ///  · [BuildingSource.auto]：网络优先——联网建筑
+  ///    ≥[autoBuildingNetworkMin] 栋原样返回 [network]，不并入
+  ///    内置旧粗矩形；<门槛（为空/失败/稀疏）才走去重 → 邻域
+  ///    抑制 → 密集格抑制 → 碎片/穿路过滤的内置兜底补白。
   /// [roads] 为合并后的最终路网，供穿路过滤用。
   static List<BuildingPoly> mergeBundledBuildingsFor({
     required List<BuildingPoly> network,
@@ -1330,6 +1405,7 @@ class BasemapFetcher {
         if (kept.isEmpty) return network;
         return [for (final ring in kept) BuildingPoly([ring], '')];
       case BuildingSource.auto:
+        if (network.length >= autoBuildingNetworkMin) return network;
         if (bundledRings.isEmpty) return network;
         final deduped = _dedupeBuildingRings(network, bundledRings);
         final suppressed = deduped.isEmpty
@@ -1709,12 +1785,12 @@ class BasemapFetcher {
     bool includeExtras = true, // 电力线 / 水系（导出面板可关）
     BasemapCache? cache,
 
-    /// 建筑轮廓图源（v3.50）：默认自动合并（旧行为）。
+    /// 建筑轮廓图源（v3.50）：默认自动（网络优先，见 [BuildingSource]）。
     /// 只影响建筑的合并口径，不影响抓取/缓存（同一份网络数据
     /// 按所选口径合并），切换后无需刷新缓存即可生效。
     BuildingSource buildingSource = BuildingSource.auto,
 
-    /// 道路图源（v3.53）：默认自动合并（旧行为）。
+    /// 道路图源（v3.53）：默认自动（网络优先，见 [RoadSource]）。
     /// 只影响道路的合并口径，不影响抓取/缓存，口径同上。
     RoadSource roadSource = RoadSource.auto,
   }) async {
@@ -1880,7 +1956,6 @@ class BasemapFetcher {
       // 所以改成数量门槛：少于这些条数就**补全**（取并集，不是替换），
       // 既保证图面够用，又不会把联网抓到的新数据丢掉。
       const minRoads = 40; // 一张 A3 勘察图至少要这个量级的道路
-      const minBuildings = 20;
       const minPlaces = 5;
 
       // **图幅口径下必修（v3.39）**：Overpass 在国内只覆盖主路 + 部分小路，
@@ -1901,11 +1976,14 @@ class BasemapFetcher {
         RoadSource.auto => frameMode || roadsOut.length < minRoads,
       };
       // 建筑图源开关（v3.50）：只用网络时永不并入内置；只用内置时
-      // 恒并入（哪怕网络已经抓够）；自动沿用原门槛/图幅口径。
+      // 恒并入（哪怕网络已经抓够）；自动=网络优先：联网建筑
+      // ≥autoBuildingNetworkMin 栋就不碰内置旧粗矩形（图幅模式
+      // 也不再强制合并——双源叠加根源），<门槛才内置兜底。
       final needBld = switch (buildingSource) {
         BuildingSource.networkOnly => false,
         BuildingSource.bundledOnly => true,
-        BuildingSource.auto => frameMode || buildingsOut.length < minBuildings,
+        BuildingSource.auto =>
+          buildingsOut.length < autoBuildingNetworkMin,
       };
       final needPlaces = frameMode || placesOut.length < minPlaces;
       if ((needRoads || needBld || needPlaces) &&
@@ -1938,8 +2016,10 @@ class BasemapFetcher {
             if (!identical(roadsOut, netBefore)) {
               roadsReport = DatasetReport(
                 FetchState.ok,
-                // 只用内置时来源写「内置」，自动合并写「+内置」。
-                source: roadSource == RoadSource.bundledOnly
+                // 来源写清实际图源：只用内置/网络为空兜底=「内置」，
+                // 真合并=「网络+内置合并」（对话框直接展示）。
+                source: (roadSource == RoadSource.bundledOnly ||
+                        netBefore.isEmpty)
                     ? '内置'
                     : _srcTag(roadsReport.source, '+内置'),
                 count: roadsOut.length,
@@ -1965,8 +2045,8 @@ class BasemapFetcher {
             if (!identical(buildingsOut, netBefore)) {
               bldReport = DatasetReport(
                 FetchState.ok,
-                // 只用内置时来源写「内置」，自动合并写「+内置」。
-                source: buildingSource == BuildingSource.bundledOnly
+                source: (buildingSource == BuildingSource.bundledOnly ||
+                        netBefore.isEmpty)
                     ? '内置'
                     : _srcTag(bldReport.source, '+内置'),
                 count: buildingsOut.length,
