@@ -1113,17 +1113,35 @@ class DxfExporter {
   /// 符号下方两行，纬度在上、经度在下，6 位小数，WGS84 原始坐标
   /// （MapLabel 一律 WGS-84 存储，不做 GCJ 偏移）。位置在备注/照片行
   /// （下方 4~8mm）之下，避免遮挡符号、名称与既有注记。
-  static void _appendCoordLabel(_Ctx c, MapLabel l, double x, double y,
-      int routeScale, double noteFontM) {
+  static void _appendCoordLabel(
+    _Ctx c,
+    MapLabel l,
+    double x,
+    double y,
+    int routeScale,
+    double noteFontM,
+  ) {
     if (!needsCoordLabel(l)) return;
     final latHemi = l.lat >= 0 ? 'N' : 'S';
     final lonHemi = l.lon >= 0 ? 'E' : 'W';
-    _text(c, 'BiaoQian', x, y - _mmOf(10.0, routeScale), noteFontM,
-        '$latHemi ${l.lat.abs().toStringAsFixed(6)}',
-        style: true);
-    _text(c, 'BiaoQian', x, y - _mmOf(12.2, routeScale), noteFontM,
-        '$lonHemi ${l.lon.abs().toStringAsFixed(6)}',
-        style: true);
+    _text(
+      c,
+      'BiaoQian',
+      x,
+      y - _mmOf(10.0, routeScale),
+      noteFontM,
+      '$latHemi ${l.lat.abs().toStringAsFixed(6)}',
+      style: true,
+    );
+    _text(
+      c,
+      'BiaoQian',
+      x,
+      y - _mmOf(12.2, routeScale),
+      noteFontM,
+      '$lonHemi ${l.lon.abs().toStringAsFixed(6)}',
+      style: true,
+    );
   }
 
   /// 通用单行文字。R12/R2000 共用。
@@ -2407,6 +2425,310 @@ class DxfExporter {
     ];
   }
 
+  /// **道路边线清理（889898989898.dxf 实测驱动）**。
+  ///
+  /// 该文件 215 条 DaoLuBian：交叉 24 处、短碎段（<8 单位）34 条、
+  /// 尖刺回折 6 处，中部主路双源中心线错位约 6~7.5 单位，两幅
+  /// 边线交错成束（线距 3~6 单位），既有内侧抑制（两侧 0.8~3.6）
+  /// 够不着。清理分五步（回放该文件：215→192 条、交叉 24→0、
+  /// 碎段 34→24、顶点 2567→1759）：
+  /// 1. 去尖刺（回折角 cos<-0.8 且短边 <6 的顶点）+ 折线简化
+  ///    （DP 容差 0.06，去锯齿不改形）；
+  /// 2. 近距平行去重：≥75% 长度与平行异边线间距 <0.45 且总长
+  ///    <60 的边线整条丢弃（双源错位同边；自定义窄路宽 0.5 的
+  ///    真双边间距 0.5，够不着，v332 锁）；
+  /// 3. 线束折叠：采样点 ≥55% 两侧 0.8~7.0 内都有平行邻居、
+  ///    异邻居 ≥3 条、总长 ≥15 的内侧线整条抑制，只留最外侧
+  ///    成单幅。**双幅路保护**：最近平行邻居中位间距 <2.6
+  ///    （中央分隔带两侧内边线距约 2.0）不折叠；中心距 40m 的
+  ///    真平行路边线间距远超 7.0，不受影响；弯曲边线保护：
+  ///    端到端直度（弦长/总长）<0.75 不折叠（环岛外圈实测会被
+  ///    误折，直度约 0.5~0.7）；
+  /// 4. 交叉残线裁剪：边线穿过异边线后尾巴 <5 时裁到交点
+  ///    （转角过冲/穿路口残线，回放交叉 24→0）；
+  /// 5. 碎段清理：总长 <8 且两端都悬空（>1.2）、或 <3.5 且
+  ///    一端悬空的碎段丢弃；两端接上其它边线的短连接段保留。
+  /// 2~5 步跑两轮（删线后邻居关系变化，第二轮收尾）。
+  static List<List<List<double>>> _cleanRoadEdges(
+    List<List<List<double>>> edgesIn,
+  ) {
+    if (edgesIn.length < 2) return edgesIn;
+
+    double lenOf(List<List<double>> p) {
+      var L = 0.0;
+      for (var k = 1; k < p.length; k++) {
+        final dx = p[k][0] - p[k - 1][0], dy = p[k][1] - p[k - 1][1];
+        L += math.sqrt(dx * dx + dy * dy);
+      }
+      return L;
+    }
+
+    List<List<double>> despike(List<List<double>> pIn) {
+      final p = [...pIn];
+      var changed = true;
+      while (changed && p.length >= 3) {
+        changed = false;
+        for (var k = 1; k < p.length - 1; k++) {
+          final v1x = p[k][0] - p[k - 1][0], v1y = p[k][1] - p[k - 1][1];
+          final v2x = p[k + 1][0] - p[k][0], v2y = p[k + 1][1] - p[k][1];
+          final l1 = math.sqrt(v1x * v1x + v1y * v1y);
+          final l2 = math.sqrt(v2x * v2x + v2y * v2y);
+          if (l1 < 0.2 || l2 < 0.2) continue;
+          final cos = (v1x * v2x + v1y * v2y) / (l1 * l2);
+          if (cos < -0.8 && math.min(l1, l2) < 6) {
+            p.removeAt(k);
+            changed = true;
+            break;
+          }
+        }
+      }
+      return p;
+    }
+
+    var edges = <List<List<double>>>[
+      for (final e in edgesIn)
+        if (e.length >= 2) _simplifyPath(despike(e), 0.06),
+    ].where((e) => e.length >= 2 && lenOf(e) >= 0.8).toList();
+
+    const cell = 8.0;
+    int gkey(int gx, int gy) => gx * 73856093 ^ gy * 19349663;
+
+    // 全部边线切 ≤8 单位小段登记网格：[ax,ay,bx,by,edgeIdx,stamp]
+    Map<int, List<List<double>>> buildGrid(List<List<List<double>>> es) {
+      final grid = <int, List<List<double>>>{};
+      for (var ei = 0; ei < es.length; ei++) {
+        final e = es[ei];
+        for (var k = 1; k < e.length; k++) {
+          final a = e[k - 1], b = e[k];
+          final ex = b[0] - a[0], ey = b[1] - a[1];
+          final el = math.sqrt(ex * ex + ey * ey);
+          if (el < 1e-9) continue;
+          final pieces = el > 8 ? (el / 8).ceil() : 1;
+          for (var pi = 0; pi < pieces; pi++) {
+            final t0 = pi / pieces, t1 = (pi + 1) / pieces;
+            final ax = a[0] + ex * t0, ay = a[1] + ey * t0;
+            final bx = a[0] + ex * t1, by = a[1] + ey * t1;
+            final seg = <double>[ax, ay, bx, by, ei.toDouble(), 0];
+            final gx0 = (math.min(ax, bx) / cell).floor();
+            final gx1 = (math.max(ax, bx) / cell).floor();
+            final gy0 = (math.min(ay, by) / cell).floor();
+            final gy1 = (math.max(ay, by) / cell).floor();
+            for (var gx = gx0; gx <= gx1; gx++) {
+              for (var gy = gy0; gy <= gy1; gy++) {
+                (grid[gkey(gx, gy)] ??= <List<double>>[]).add(seg);
+              }
+            }
+          }
+        }
+      }
+      return grid;
+    }
+
+    var stamp = 0;
+    List<List<double>> nearSegs(
+        Map<int, List<List<double>>> grid, double x, double y, int selfIdx) {
+      final gx = (x / cell).floor(), gy = (y / cell).floor();
+      final out = <List<double>>[];
+      stamp++;
+      for (var ox = -1; ox <= 1; ox++) {
+        for (var oy = -1; oy <= 1; oy++) {
+          final list = grid[gkey(gx + ox, gy + oy)];
+          if (list == null) continue;
+          for (final sg in list) {
+            if (sg[4].toInt() == selfIdx) continue;
+            if (sg[5] == stamp) continue;
+            sg[5] = stamp.toDouble();
+            out.add(sg);
+          }
+        }
+      }
+      return out;
+    }
+
+    double distToSeg(double px, double py, List<double> sg) {
+      final dx = sg[2] - sg[0], dy = sg[3] - sg[1];
+      final l2 = dx * dx + dy * dy;
+      var t = 0.0;
+      if (l2 > 1e-18) {
+        t = ((px - sg[0]) * dx + (py - sg[1]) * dy) / l2;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+      }
+      final qx = sg[0] + t * dx, qy = sg[1] + t * dy;
+      return math.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy));
+    }
+
+    double endDist(Map<int, List<List<double>>> grid, int selfIdx,
+        List<double> e) {
+      var best = double.infinity;
+      for (final sg in nearSegs(grid, e[0], e[1], selfIdx)) {
+        final d = distToSeg(e[0], e[1], sg);
+        if (d < best) best = d;
+      }
+      return best;
+    }
+
+    for (var round = 0; round < 2; round++) {
+      if (edges.length < 2) break;
+      final grid = buildGrid(edges);
+      final kept = <List<List<double>>>[];
+      for (var ei = 0; ei < edges.length; ei++) {
+        final e = edges[ei];
+        final totalLen = lenOf(e);
+        var tot = 0.0, both = 0.0, both7 = 0.0, near = 0.0;
+        final neigh = <int>{};
+        final nearest = <double>[];
+        for (var k = 1; k < e.length; k++) {
+          final a = e[k - 1], b = e[k];
+          final ex = b[0] - a[0], ey = b[1] - a[1];
+          final el = math.sqrt(ex * ex + ey * ey);
+          if (el < 1e-9) continue;
+          final ux = ex / el, uy = ey / el;
+          final n = math.max(1, (el / 3).floor());
+          final w = el / n;
+          for (var si = 0; si < n; si++) {
+            final t = (si + 0.5) / n;
+            final px = a[0] + ex * t, py = a[1] + ey * t;
+            tot += w;
+            var pos = false, neg = false, pos7 = false, neg7 = false;
+            var nr = false;
+            var nd = double.infinity;
+            for (final sg in nearSegs(grid, px, py, ei)) {
+              final sx = sg[2] - sg[0], sy = sg[3] - sg[1];
+              final sl = math.sqrt(sx * sx + sy * sy);
+              if (sl < 0.3) continue;
+              if ((ux * sx + uy * sy).abs() / sl < 0.94) continue;
+              final proj = (px - sg[0]) * sx / sl + (py - sg[1]) * sy / sl;
+              if (proj < -1 || proj > sl + 1) continue;
+              final signed = (px - sg[0]) * (-uy) + (py - sg[1]) * ux;
+              final d = signed.abs();
+              if (d < 0.45) nr = true;
+              if (d >= 0.3 && d < nd) nd = d;
+              if (d >= 0.8 && d <= 3.6) {
+                if (signed > 0) {
+                  pos = true;
+                } else {
+                  neg = true;
+                }
+              }
+              if (d >= 0.8 && d <= 7.0) {
+                neigh.add(sg[4].toInt());
+                if (signed > 0) {
+                  pos7 = true;
+                } else {
+                  neg7 = true;
+                }
+              }
+            }
+            if (pos && neg) both += w;
+            if (pos7 && neg7) both7 += w;
+            if (nr) near += w;
+            if (nd.isFinite) nearest.add(nd);
+          }
+        }
+        if (tot <= 0) {
+          kept.add(e);
+          continue;
+        }
+        nearest.sort();
+        final ndist = nearest.isEmpty ? 99.0 : nearest[nearest.length ~/ 2];
+        final straight = totalLen > 0
+            ? math.sqrt((e.last[0] - e.first[0]) * (e.last[0] - e.first[0]) +
+                    (e.last[1] - e.first[1]) * (e.last[1] - e.first[1])) /
+                totalLen
+            : 0.0;
+        if (near / tot > 0.75 && totalLen < 60) continue;
+        if (both / tot > 0.45 && totalLen >= 8 && straight >= 0.75) continue;
+        if (both7 / tot > 0.55 &&
+            neigh.length >= 3 &&
+            totalLen >= 15 &&
+            ndist >= 2.6 &&
+            straight >= 0.75) {
+          continue;
+        }
+        kept.add(e);
+      }
+      edges = kept;
+
+      // —— 交叉残线裁剪 ——
+      final grid2 = buildGrid(edges);
+      final trimmed = <List<List<double>>>[];
+      for (var ei = 0; ei < edges.length; ei++) {
+        final e = edges[ei];
+        final totalLen = lenOf(e);
+        if (totalLen < 4) {
+          trimmed.add(e);
+          continue;
+        }
+        final crosses = <List<double>>[]; // [弧长位置, x, y]
+        var acc = 0.0;
+        for (var k = 1; k < e.length; k++) {
+          final a = e[k - 1], b = e[k];
+          final rx = b[0] - a[0], ry = b[1] - a[1];
+          final rl = math.sqrt(rx * rx + ry * ry);
+          if (rl < 1e-9) continue;
+          final midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2;
+          for (final sg in nearSegs(grid2, midX, midY, ei)) {
+            final sx = sg[2] - sg[0], sy = sg[3] - sg[1];
+            final den = rx * sy - ry * sx;
+            if (den.abs() < 1e-12) continue;
+            final t = ((sg[0] - a[0]) * sy - (sg[1] - a[1]) * sx) / den;
+            final u = ((sg[0] - a[0]) * ry - (sg[1] - a[1]) * rx) / den;
+            if (t > 0.001 && t < 0.999 && u > 0.001 && u < 0.999) {
+              crosses.add([acc + t * rl, a[0] + t * rx, a[1] + t * ry]);
+            }
+          }
+          acc += rl;
+        }
+        if (crosses.isEmpty) {
+          trimmed.add(e);
+          continue;
+        }
+        crosses.sort((x, y) => x[0].compareTo(y[0]));
+        var lo = 0.0, hi = totalLen;
+        List<double> loPt = e.first, hiPt = e.last;
+        if (crosses.first[0] < 5) {
+          lo = crosses.first[0];
+          loPt = [crosses.first[1], crosses.first[2]];
+        }
+        if (totalLen - crosses.last[0] < 5) {
+          hi = crosses.last[0];
+          hiPt = [crosses.last[1], crosses.last[2]];
+        }
+        if (lo == 0 && hi == totalLen) {
+          trimmed.add(e);
+          continue;
+        }
+        final pts = <List<double>>[loPt];
+        acc = 0;
+        for (var k = 1; k < e.length; k++) {
+          final a = e[k - 1], b = e[k];
+          final rl = math.sqrt(
+              (b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+          if (acc + rl > lo && acc + rl < hi) pts.add(b);
+          acc += rl;
+        }
+        pts.add(hiPt);
+        if (pts.length >= 2 && lenOf(pts) >= 2) trimmed.add(pts);
+      }
+      edges = trimmed;
+
+      // —— 碎段清理 ——
+      final grid3 = buildGrid(edges);
+      edges = [
+        for (var ei = 0; ei < edges.length; ei++)
+          if (!(lenOf(edges[ei]) < 8 &&
+              ((endDist(grid3, ei, edges[ei].first) > 1.2 &&
+                      endDist(grid3, ei, edges[ei].last) > 1.2) ||
+                  (lenOf(edges[ei]) < 3.5 &&
+                      (endDist(grid3, ei, edges[ei].first) > 1.2 ||
+                          endDist(grid3, ei, edges[ei].last) > 1.2)))))
+            edges[ei],
+      ];
+    }
+    return edges;
+  }
+
   /// **路口转角封口（v3.53，射程与错位兜底扩充）**。
   ///
   /// 缺口机制（98989.dxf 实测）：双源同一条支路北半截取新源、
@@ -3236,7 +3558,8 @@ class DxfExporter {
     }
     if (used.isEmpty) return;
     // 按 LabelType.all 的顺序输出，保持图例口径一致
-    final ordered = LabelType.allIncludingHidden.where((t) => used.contains(t.id)).toList();
+    final ordered =
+        LabelType.allIncludingHidden.where((t) => used.contains(t.id)).toList();
     const m = 10.0;
     var y = minY - m + 4;
     final lx = minX - m + 4;
@@ -4630,6 +4953,7 @@ class DxfExporter {
       if (edgeSink != null) {
         var edges = _dedupeEdgeLines(edgeSink);
         edges = _suppressInnerParallelEdges(edges);
+        edges = _cleanRoadEdges(edges);
         edges = _closeEdgeCorners(edges, buildingClip);
         edges = _joinAndFilletEdges(edges);
         for (final e in edges) {
