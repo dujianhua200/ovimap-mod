@@ -192,7 +192,7 @@ void main() {
       expect(out.every((b) => b.name.isEmpty), isTrue);
     });
 
-    test('只用内置但内置为空 → 回落网络（不整图无建筑）', () {
+    test('只用内置但内置为空 → 返回空，绝不回落网络（选择必须生效）', () {
       final network = [BuildingPoly([lShapeM(_lat0, _lon0, 40, 30)], '精细')];
       final out = BasemapFetcher.mergeBundledBuildingsFor(
         network: network,
@@ -200,7 +200,7 @@ void main() {
         roads: const [],
         source: BuildingSource.bundledOnly,
       );
-      expect(identical(out, network), isTrue);
+      expect(out, isEmpty, reason: '只用内置时网络数据不得出现');
     });
 
     test('自动合并：跨精度重复丢弃，远处内置补白保留', () {

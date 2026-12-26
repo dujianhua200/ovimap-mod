@@ -1349,9 +1349,11 @@ class BasemapFetcher {
       case RoadSource.networkOnly:
         return network;
       case RoadSource.bundledOnly:
-        if (bundled.isEmpty) return network;
+        // 只用内置就是只用内置：内置为空也绝不静默回落网络
+        // （用户选了没效果的根因之一），空就空、报告会注明。
+        if (bundled.isEmpty) return const [];
         final kept = _mergeRoadsInto(const [], bundled, cosLat);
-        if (kept.isEmpty) return network;
+        if (kept.isEmpty) return const [];
         return extendRoadEndsFor(kept);
       case RoadSource.auto:
         if (bundled.isEmpty) return network;
@@ -1383,7 +1385,7 @@ class BasemapFetcher {
   ///
   ///  · [BuildingSource.networkOnly]：原样返回 [network]；
   ///  · [BuildingSource.bundledOnly]：只留内置（内部去重 + 过滤）；
-  ///    内置为空时回落 [network]，避免整图无建筑；
+  ///    内置为空时返回空（不回落网络，用户选择必须生效）；
   ///  · [BuildingSource.auto]：网络优先——联网建筑
   ///    ≥[autoBuildingNetworkMin] 栋原样返回 [network]，不并入
   ///    内置旧粗矩形；<门槛（为空/失败/稀疏）才走去重 → 邻域
@@ -1399,10 +1401,12 @@ class BasemapFetcher {
       case BuildingSource.networkOnly:
         return network;
       case BuildingSource.bundledOnly:
-        if (bundledRings.isEmpty) return network;
+        // 只用内置就是只用内置：内置为空/全被过滤也绝不静默
+        // 回落网络建筑（用户选了没效果的根因之一）。
+        if (bundledRings.isEmpty) return const [];
         final deduped = _dedupeBuildingRings(const [], bundledRings);
         final kept = filterBundledBuildingsFor(deduped, roads);
-        if (kept.isEmpty) return network;
+        if (kept.isEmpty) return const [];
         return [for (final ring in kept) BuildingPoly([ring], '')];
       case BuildingSource.auto:
         if (network.length >= autoBuildingNetworkMin) return network;
@@ -1942,9 +1946,26 @@ class BasemapFetcher {
     // ---------------------------------------------------------------
     var roadsOut = roads.items;
     var buildingsOut = buildings.items;
+    // 只用内置：先把网络结果清掉再并内置。内置不可用/不覆盖/
+    // 为空时结果就是空并在报告注明，绝不静默回落网络
+    // （用户选「只用内置」感觉没效果的根因）。
+    if (roadSource == RoadSource.bundledOnly) roadsOut = const [];
+    if (buildingSource == BuildingSource.bundledOnly) {
+      buildingsOut = const [];
+    }
     var placesOut = places.items;
     var roadsReport = roads.report;
     var bldReport = buildings.report;
+    // 只用内置的报告先归零归源，后续并入内置成功再更新计数；
+    // 内置无数据时报告如实写「内置 0 项」，不冒充网络条数。
+    if (roadSource == RoadSource.bundledOnly) {
+      roadsReport = const DatasetReport(FetchState.ok,
+          source: '内置', count: 0);
+    }
+    if (buildingSource == BuildingSource.bundledOnly) {
+      bldReport = const DatasetReport(FetchState.ok,
+          source: '内置', count: 0);
+    }
 
     if (BundledBasemap.enabled) {
       // 判据不是"是否为空"，而是"**是否少到不够用**"。
@@ -2013,7 +2034,8 @@ class BasemapFetcher {
             );
             // mergeBundledRoadsFor 未实际合并/替换时原样返回
             // 网络列表（同一对象）；换了数据才更新报告来源与计数。
-            if (!identical(roadsOut, netBefore)) {
+            if (!identical(roadsOut, netBefore) ||
+                roadSource == RoadSource.bundledOnly) {
               roadsReport = DatasetReport(
                 FetchState.ok,
                 // 来源写清实际图源：只用内置/网络为空兜底=「内置」，
@@ -2042,7 +2064,8 @@ class BasemapFetcher {
             );
             // mergeBundledBuildingsFor 未实际合并/替换时原样返回
             // 网络列表（同一对象）；换了数据才更新报告来源与计数。
-            if (!identical(buildingsOut, netBefore)) {
+            if (!identical(buildingsOut, netBefore) ||
+                buildingSource == BuildingSource.bundledOnly) {
               bldReport = DatasetReport(
                 FetchState.ok,
                 source: (buildingSource == BuildingSource.bundledOnly ||

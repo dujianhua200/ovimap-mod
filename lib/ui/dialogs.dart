@@ -2368,7 +2368,14 @@ Future<void> showDxfOptions(BuildContext context, List<MapLabel> labels,
             convertGcj: convertGcj,
             refreshBasemap: refreshBasemap,
             // 本地开源矢量底图（离线优先）；未勾选则走缓存/联网抓取。
-            localBasemap: (surroundings && useLocal) ? localBm : null,
+            // 显式选了图源（只用网络/只用内置）时，本地底图不得
+            // 静默覆盖选择——此前导入过本地底图后选什么都像没效果。
+            localBasemap: (surroundings &&
+                    useLocal &&
+                    buildingSource == BuildingSource.auto &&
+                    roadSource == RoadSource.auto)
+                ? localBm
+                : null,
             // 出图口径（用户指定）：固定比例、杆路线宽、是否写名称
             fixedScale: fixedScale,
             rodLineWidthMm: rodWidthMm,

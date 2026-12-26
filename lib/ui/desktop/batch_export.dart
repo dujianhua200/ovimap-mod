@@ -140,6 +140,8 @@ Future<BatchExportSummary> runBatchExport({
         rangeM: opts.rangeM,
         layerRoads: opts.layerRoads,
         layerBuildingOutline: opts.layerBldOutline,
+        buildingSource: opts.buildingSource,
+        roadSource: opts.roadSource,
         buildingFill: opts.layerBldFill,
         showMinorRoadNames: opts.minorRoadNames,
         layerPlaces: opts.layerPlaces,
@@ -195,6 +197,8 @@ class _DxfBatchOptions {
     required this.overpassEndpoints,
     required this.convertGcj,
     required this.localBasemap,
+    required this.buildingSource,
+    required this.roadSource,
   });
 
   final bool symbols;
@@ -217,6 +221,8 @@ class _DxfBatchOptions {
   final String overpassEndpoints;
   final bool convertGcj;
   final BasemapData? localBasemap;
+  final BuildingSource buildingSource;
+  final RoadSource roadSource;
 
   /// 读取「导出成果 → DXF」里持久化的同一批选项（默认值与 `showDxfOptions` 一致）。
   static Future<_DxfBatchOptions> fromPrefs() async {
@@ -240,6 +246,11 @@ class _DxfBatchOptions {
 
     final surroundings = opt('dxfSurroundings', true);
     final useLocal = hasLocal && opt('dxfUseLocal', true);
+    // 图源偏好与单工程导出同一批键；此前批量导出根本没读，
+    // 用户选「只用内置」批量导出仍走 auto（没效果）。
+    final buildingSource =
+        BuildingSource.fromName(prefs.getString('dxfBuildingSource'));
+    final roadSource = RoadSource.fromName(prefs.getString('dxfRoadSource'));
 
     return _DxfBatchOptions(
       symbols: opt('dxfSymbols', true),
@@ -263,7 +274,15 @@ class _DxfBatchOptions {
       amapKey: amapKey,
       overpassEndpoints: overpass,
       convertGcj: convertGcj,
-      localBasemap: (surroundings && useLocal) ? localBm : null,
+      // 显式图源选择优先于本地底图（同 dialogs.dart 口径）。
+      localBasemap: (surroundings &&
+              useLocal &&
+              buildingSource == BuildingSource.auto &&
+              roadSource == RoadSource.auto)
+          ? localBm
+          : null,
+      buildingSource: buildingSource,
+      roadSource: roadSource,
     );
   }
 }

@@ -177,7 +177,7 @@ void main() {
       expect(out.single.name, '内置路');
     });
 
-    test('只用内置但内置为空 → 回落网络（不整图无路）', () {
+    test('只用内置但内置为空 → 返回空，绝不回落网络（选择必须生效）', () {
       final network = [netRoad];
       final out = BasemapFetcher.mergeBundledRoadsFor(
         network: network,
@@ -185,7 +185,7 @@ void main() {
         source: RoadSource.bundledOnly,
         cosLat: cosLat,
       );
-      expect(identical(out, network), isTrue);
+      expect(out, isEmpty, reason: '只用内置时网络数据不得出现');
     });
 
     test('只用内置：内置内部重复路自去重', () {
